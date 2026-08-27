@@ -1,0 +1,218 @@
+"""PubMed Entrez client. Returns Article objects; does not write files."""
+
+from __future__ import annotations
+
+import logging
+import time
+from typing import Any
+
+from Bio import Entrez
+
+from pubmed_mcp.models import Article, parse_pub_date
+
+logger = logging.getLogger(__name__)
+
+BATCH_SIZE = 100
+BATCH_SLEEP_SECONDS = 1
+
+
+class PubMedSearchError(Exception):
+    """Raised when an Entrez search or fetch fails."""
+
+
+def build_search_term(
+    query: str,
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> str:
+    """Append an optional publication-date filter. Dates are YYYY/MM/DD."""
+    if start_date and end_date:
+        return (
+            f"{query} AND ('{start_date}'[Date - Publication] : "
+            f"'{end_date}'[Date - Publication])"
+        )
+    if start_date:
+        return (
+            f"{query} AND ('{start_date}'[Date - Publication] : "
+            f"'3000/01/01'[Date - Publication])"
+        )
+    if end_date:
+        return (
+            f"{query} AND ('1900/01/01'[Date - Publication] : "
+            f"'{end_date}'[Date - Publication])"
+        )
+    return query
+
+
+def _text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, dict):
+        return str(value.get("content") or value.get("#text") or "").strip()
+    return str(value).strip()
+
+
+def _attr(value: Any, key: str) -> str:
+    attrs = getattr(value, "attributes", None)
+    if isinstance(attrs, dict):
+        return str(attrs.get(key) or "")
+    if isinstance(value, dict):
+        return str(value.get(key) or "")
+    return ""
+
+
+def parse_pubmed_record(record: dict) -> Article:
+    medline = record.get("MedlineCitation") or {}
+    article = medline.get("Article") or {}
+    journal = article.get("Journal") or {}
+    journal_issue = journal.get("JournalIssue") or {}
+
+    authors: list[str] = []
+    for author in article.get("AuthorList") or []:
+        if not isinstance(author, dict):
+            continue
+        if author.get("LastName") and author.get("ForeName"):
+            authors.append(f"{author['LastName']} {author['ForeName']}")
+        elif author.get("LastName") and author.get("Initials"):
+            authors.append(f"{author['LastName']} {author['Initials']}")
+        elif author.get("LastName"):
+            authors.append(str(author["LastName"]))
+        elif author.get("CollectiveName"):
+            authors.append(str(author["CollectiveName"]))
+
+    abstract_parts = []
+    abstract = article.get("Abstract") or {}
+    raw_abstract = abstract.get("AbstractText", "")
+    if isinstance(raw_abstract, list):
+        for part in raw_abstract:
+            label = _attr(part, "Label")
+            text = _text(part)
+            if not text:
+                continue
+            abstract_parts.append(f"{label}: {text}" if label else text)
+    elif raw_abstract:
+        abstract_parts.append(_text(raw_abstract))
+
+    keywords: list[str] = []
+    for heading in medline.get("MeshHeadingList") or []:
+        if isinstance(heading, dict) and heading.get("DescriptorName"):
+            name = _text(heading["DescriptorName"])
+            if name:
+                keywords.append(name)
+    for keyword_list in medline.get("KeywordList") or []:
+        items = keyword_list if isinstance(keyword_list, list) else [keyword_list]
+        for keyword in items:
+            name = _text(keyword)
+            if name:
+                keywords.append(name)
+
+    doi = ""
+    pubmed_data = record.get("PubmedData") or {}
+    for article_id in pubmed_data.get("ArticleIdList") or []:
+        if _attr(article_id, "IdType") == "doi":
+            doi = _text(article_id)
+            if doi:
+                break
+
+    return Article(
+        title=_text(article.get("ArticleTitle")),
+        authors=authors,
+        journal=_text(journal.get("Title")),
+        publication_date=parse_pub_date(journal_issue.get("PubDate") or {}),
+        abstract=" ".join(abstract_parts).strip(),
+        keywords=keywords,
+        pmid=_text(medline.get("PMID")),
+        doi=doi,
+    )
+
+
+class PubMedSearcher:
+    def __init__(self, email: str, api_key: str | None = None):
+        if not email:
+            raise ValueError("Email is required")
+        self.email = email
+        self.api_key = api_key
+        Entrez.email = email
+        Entrez.api_key = api_key
+
+    def search(
+        self,
+        query: str,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        max_results: int = 1000,
+    ) -> list[Article]:
+        term = build_search_term(query, start_date, end_date)
+        logger.info("Searching PubMed with query: %s", term)
+        try:
+            handle = Entrez.esearch(
+                db="pubmed",
+                term=term,
+                retmax=max_results,
+                usehistory="y",
+            )
+            results = Entrez.read(handle)
+            handle.close()
+        except Exception as exc:
+            raise PubMedSearchError(f"esearch failed: {exc}") from exc
+
+        count = int(results.get("Count") or 0)
+        if count == 0:
+            return []
+
+        webenv = results["WebEnv"]
+        query_key = results["QueryKey"]
+        articles: list[Article] = []
+        failed_batches = 0
+        limit = min(count, max_results)
+
+        for start in range(0, limit, BATCH_SIZE):
+            end = min(start + BATCH_SIZE, limit)
+            try:
+                articles.extend(
+                    self._fetch_history_batch(webenv, query_key, start, BATCH_SIZE)
+                )
+            except Exception as exc:
+                failed_batches += 1
+                logger.error("Error fetching batch %s to %s: %s", start + 1, end, exc)
+            if end < limit:
+                time.sleep(BATCH_SLEEP_SECONDS)
+
+        if not articles and failed_batches:
+            raise PubMedSearchError("All fetch batches failed")
+        return articles
+
+    def fetch_by_pmids(self, pmids: list[str]) -> list[Article]:
+        ids = [pmid.strip() for pmid in pmids if pmid and str(pmid).strip()]
+        if not ids:
+            return []
+        try:
+            handle = Entrez.efetch(
+                db="pubmed",
+                id=",".join(ids),
+                retmode="xml",
+            )
+            records = Entrez.read(handle)
+            handle.close()
+        except Exception as exc:
+            raise PubMedSearchError(f"efetch failed: {exc}") from exc
+        return [parse_pubmed_record(record) for record in records.get("PubmedArticle") or []]
+
+    def _fetch_history_batch(
+        self,
+        webenv: str,
+        query_key: str,
+        start: int,
+        batch_size: int,
+    ) -> list[Article]:
+        handle = Entrez.efetch(
+            db="pubmed",
+            retstart=start,
+            retmax=batch_size,
+            webenv=webenv,
+            query_key=query_key,
+            retmode="xml",
+        )
+        records = Entrez.read(handle)
+        handle.close()
+        return [parse_pubmed_record(record) for record in records.get("PubmedArticle") or []]

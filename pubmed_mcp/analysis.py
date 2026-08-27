@@ -1,0 +1,151 @@
+"""Pure analysis functions over Article lists. No file I/O."""
+
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from datetime import date, datetime
+
+from pubmed_mcp.models import Article, parse_date_string
+
+
+def _normalized_keywords(article: Article) -> list[str]:
+    seen: list[str] = []
+    for raw in article.keywords:
+        keyword = raw.strip().lower()
+        if keyword:
+            seen.append(keyword)
+    return seen
+
+
+def _article_date(article: Article) -> date | None:
+    return parse_date_string(article.publication_date)
+
+
+def _article_stub(article: Article) -> dict:
+    return {
+        "title": article.title,
+        "authors": article.authors,
+        "journal": article.journal,
+        "publication_date": article.publication_date,
+        "pmid": article.pmid,
+        "doi": article.doi,
+    }
+
+
+def keyword_analysis(
+    articles: list[Article],
+    top_n: int = 20,
+    include_trends: bool = True,
+) -> dict:
+    counts: Counter[str] = Counter()
+    for article in articles:
+        counts.update(_normalized_keywords(article))
+
+    top_keywords = counts.most_common(top_n)
+    top_set = {keyword for keyword, _ in top_keywords}
+
+    keyword_articles: dict[str, list[dict]] = defaultdict(list)
+    for article in articles:
+        for keyword in set(_normalized_keywords(article)):
+            if keyword in top_set:
+                keyword_articles[keyword].append(_article_stub(article))
+
+    results: dict = {
+        "top_keywords": [
+            {"keyword": keyword, "count": count} for keyword, count in top_keywords
+        ],
+        "keyword_articles": dict(keyword_articles),
+    }
+
+    if not include_trends:
+        return results
+
+    monthly: dict[str, Counter[str]] = defaultdict(Counter)
+    for article in articles:
+        parsed = _article_date(article)
+        if parsed is None:
+            continue
+        month_key = parsed.strftime("%Y-%m")
+        for keyword in set(_normalized_keywords(article)):
+            if keyword in top_set:
+                monthly[month_key][keyword] += 1
+
+    months = sorted(monthly)
+    results["trends"] = {
+        "months": months,
+        "keywords": [keyword for keyword, _ in top_keywords],
+        "counts": [
+            {
+                "keyword": keyword,
+                "monthly_counts": [monthly[month][keyword] for month in months],
+            }
+            for keyword, _ in top_keywords
+        ],
+    }
+    return results
+
+
+def publication_counts(articles: list[Article], months_per_period: int = 3) -> dict:
+    if months_per_period < 1:
+        raise ValueError("months_per_period must be >= 1")
+
+    period_counts: dict[str, int] = defaultdict(int)
+    dated = 0
+    for article in articles:
+        parsed = _article_date(article)
+        if parsed is None:
+            continue
+        dated += 1
+        period = (parsed.month - 1) // months_per_period
+        period_key = f"{parsed.year}-P{period + 1}"
+        period_counts[period_key] += 1
+
+    periods = sorted(period_counts)
+    return {
+        "periods": periods,
+        "counts": [period_counts[period] for period in periods],
+        "months_per_period": months_per_period,
+        "total_publications": dated,
+    }
+
+
+def comprehensive(
+    articles: list[Article],
+    top_n: int = 20,
+    months_per_period: int = 3,
+) -> dict:
+    return {
+        "analysis_timestamp": datetime.now().isoformat(),
+        "article_count": len(articles),
+        "keyword_analysis": keyword_analysis(articles, top_n=top_n),
+        "publication_counts": publication_counts(
+            articles, months_per_period=months_per_period
+        ),
+    }
+
+
+def stats_overview(articles: list[Article], top_n: int = 10) -> dict:
+    dates = [d for article in articles if (d := _article_date(article))]
+    journals = Counter(article.journal for article in articles if article.journal)
+    keywords = Counter()
+    for article in articles:
+        keywords.update(_normalized_keywords(article))
+    years = Counter(d.year for d in dates)
+
+    return {
+        "article_count": len(articles),
+        "dated_count": len(dates),
+        "date_span": {
+            "start": min(dates).isoformat() if dates else None,
+            "end": max(dates).isoformat() if dates else None,
+        },
+        "top_journals": [
+            {"journal": name, "count": count} for name, count in journals.most_common(top_n)
+        ],
+        "top_keywords": [
+            {"keyword": name, "count": count} for name, count in keywords.most_common(top_n)
+        ],
+        "publications_per_year": [
+            {"year": year, "count": years[year]} for year in sorted(years)
+        ],
+    }

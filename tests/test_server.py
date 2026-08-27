@@ -1,0 +1,179 @@
+import json
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from pubmed_mcp.models import Article
+from pubmed_mcp.searcher import PubMedSearchError
+from pubmed_mcp.server import (
+    analyze_publication_count,
+    analyze_research_keywords,
+    export_articles,
+    fetch_by_pmid,
+    generate_comprehensive_analysis,
+    list_result_files,
+    search_pubmed,
+    stats_overview,
+)
+from pubmed_mcp.storage import save_json
+
+
+def _article() -> Article:
+    return Article(
+        title="A",
+        authors=["Doe"],
+        journal="Nature",
+        publication_date="2023 Jan",
+        keywords=["cancer"],
+        pmid="1",
+        doi="10.1/x",
+    )
+
+
+def test_search_pubmed_saves_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NCBI_USER_EMAIL", "tester@example.com")
+    monkeypatch.delenv("NCBI_USER_API_KEY", raising=False)
+
+    with patch("pubmed_mcp.server.PubMedSearcher") as searcher_cls:
+        searcher_cls.return_value.search.return_value = [_article()]
+        result = search_pubmed("cancer[Title]", start_date="2023/01/01")
+
+    assert result["success"] is True
+    assert result["article_count"] == 1
+    json_path = tmp_path / "results" / result["json_file"]
+    assert json_path.exists()
+    payload = json.loads(json_path.read_text(encoding="utf-8"))
+    assert payload["articles"][0]["pmid"] == "1"
+    searcher_cls.return_value.search.assert_called_once()
+    kwargs = searcher_cls.return_value.search.call_args.kwargs
+    assert kwargs["start_date"] == "2023/01/01"
+    assert kwargs["end_date"] is None
+
+
+def test_search_pubmed_missing_email(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("NCBI_USER_EMAIL", raising=False)
+    result = search_pubmed("cancer")
+    assert result["success"] is False
+    assert "NCBI_USER_EMAIL" in result["error"]
+
+
+def test_search_pubmed_propagates_search_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NCBI_USER_EMAIL", "tester@example.com")
+    with patch("pubmed_mcp.server.PubMedSearcher") as searcher_cls:
+        searcher_cls.return_value.search.side_effect = PubMedSearchError("esearch failed: boom")
+        result = search_pubmed("cancer")
+    assert result["success"] is False
+    assert "boom" in result["error"]
+    assert result["error"] != "No results found for the given criteria."
+
+
+def test_search_pubmed_rejects_bad_date(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NCBI_USER_EMAIL", "tester@example.com")
+    result = search_pubmed("cancer", start_date="2023-01-01")
+    assert result["success"] is False
+    assert "YYYY/MM/DD" in result["error"]
+
+
+def test_list_and_analyze_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(tmp_path)
+    save_json([_article()], tmp_path / "results" / "sample.json")
+
+    listed = list_result_files()
+    assert listed["success"] is True
+    assert listed["files"] == ["sample.json"]
+
+    keywords = analyze_research_keywords("sample.json", top_n=5)
+    assert keywords["success"] is True
+    assert keywords["keyword_analysis"]["top_keywords"][0]["keyword"] == "cancer"
+
+    counts = analyze_publication_count("sample.json", months_per_period=3)
+    assert counts["publication_counts"]["total_publications"] == 1
+
+    report = generate_comprehensive_analysis("sample.json")
+    assert report["success"] is True
+    assert report["analysis"]["file_analyzed"] == "sample.json"
+
+
+def test_analyze_requires_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "results").mkdir()
+    (tmp_path / "results" / "old.txt").write_text("x", encoding="utf-8")
+    result = analyze_research_keywords("old.txt")
+    assert result["success"] is False
+    assert ".json" in result["error"]
+
+
+def test_fetch_by_pmid_saves_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NCBI_USER_EMAIL", "tester@example.com")
+
+    with patch("pubmed_mcp.server.PubMedSearcher") as searcher_cls:
+        searcher_cls.return_value.fetch_by_pmids.return_value = [_article()]
+        result = fetch_by_pmid("1, 2")
+
+    assert result["success"] is True
+    assert result["article_count"] == 1
+    json_path = tmp_path / "results" / result["json_file"]
+    assert json_path.exists()
+    searcher_cls.return_value.fetch_by_pmids.assert_called_once_with(["1", "2"])
+
+
+def test_fetch_by_pmid_empty_list(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NCBI_USER_EMAIL", "tester@example.com")
+    result = fetch_by_pmid("  , ; ")
+    assert result["success"] is False
+    assert "No PMIDs" in result["error"]
+
+
+def test_fetch_by_pmid_propagates_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NCBI_USER_EMAIL", "tester@example.com")
+    with patch("pubmed_mcp.server.PubMedSearcher") as searcher_cls:
+        searcher_cls.return_value.fetch_by_pmids.side_effect = PubMedSearchError(
+            "efetch failed: boom"
+        )
+        result = fetch_by_pmid(["1"])
+    assert result["success"] is False
+    assert "boom" in result["error"]
+
+
+def test_export_articles_bibtex_and_csv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(tmp_path)
+    save_json([_article()], tmp_path / "results" / "sample.json")
+
+    bib = export_articles("sample.json", "bibtex")
+    assert bib["success"] is True
+    assert bib["export_file"] == "sample.bib"
+    assert (tmp_path / "results" / "sample.bib").exists()
+
+    csv_result = export_articles("sample.json", "CSV")
+    assert csv_result["success"] is True
+    assert csv_result["export_file"] == "sample.csv"
+    assert (tmp_path / "results" / "sample.csv").exists()
+
+
+def test_export_articles_rejects_unknown_format(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.chdir(tmp_path)
+    save_json([_article()], tmp_path / "results" / "sample.json")
+    result = export_articles("sample.json", "txt")
+    assert result["success"] is False
+    assert "bibtex" in result["error"]
+
+
+def test_stats_overview_tool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(tmp_path)
+    save_json([_article()], tmp_path / "results" / "sample.json")
+    result = stats_overview("sample.json")
+    assert result["success"] is True
+    assert result["overview"]["article_count"] == 1
+    assert result["overview"]["top_keywords"][0]["keyword"] == "cancer"

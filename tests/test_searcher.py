@@ -1,0 +1,144 @@
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+from Bio import Entrez
+
+from pubmed_mcp.searcher import (
+    PubMedSearchError,
+    PubMedSearcher,
+    build_search_term,
+    parse_pubmed_record,
+)
+
+FIXTURE = Path(__file__).parent / "fixtures" / "sample_efetch.xml"
+
+
+def _read_fixture():
+    with FIXTURE.open("rb") as handle:
+        return Entrez.read(handle)
+
+
+def test_build_search_term_date_filters():
+    query = "cancer[Title]"
+    assert build_search_term(query) == query
+    assert (
+        build_search_term(query, start_date="2023/01/01", end_date="2023/12/31")
+        == "cancer[Title] AND ('2023/01/01'[Date - Publication] : '2023/12/31'[Date - Publication])"
+    )
+    assert (
+        build_search_term(query, start_date="2023/01/01")
+        == "cancer[Title] AND ('2023/01/01'[Date - Publication] : '3000/01/01'[Date - Publication])"
+    )
+    assert (
+        build_search_term(query, end_date="2023/12/31")
+        == "cancer[Title] AND ('1900/01/01'[Date - Publication] : '2023/12/31'[Date - Publication])"
+    )
+
+
+def test_parse_fixture_xml():
+    parsed = _read_fixture()
+    articles = [parse_pubmed_record(record) for record in parsed["PubmedArticle"]]
+    assert len(articles) == 2
+
+    first = articles[0]
+    assert first.pmid == "11111111"
+    assert first.title == "Immunotherapy for prostate cancer"
+    assert first.authors == ["Doe Jane", "Example Consortium"]
+    assert first.journal == "Example Journal of Medicine"
+    assert first.publication_date == "2023 Jan 15"
+    assert "BACKGROUND: Background text." in first.abstract
+    assert "METHODS: Methods text." in first.abstract
+    assert "Prostatic Neoplasms" in first.keywords
+    assert "immunotherapy" in first.keywords
+    assert first.doi == "10.1000/example.doi"
+
+    second = articles[1]
+    assert second.pmid == "22222222"
+    assert second.authors == ["Smith"]
+    assert second.publication_date == "2022 Mar"
+    assert second.abstract == "Plain abstract without labels."
+    assert second.keywords == ["cancer"]
+    assert second.doi == ""
+
+
+def test_searcher_requires_email():
+    with pytest.raises(ValueError, match="Email is required"):
+        PubMedSearcher(email="")
+
+
+def test_search_returns_articles_from_mocked_entrez():
+    parsed = _read_fixture()
+    searcher = PubMedSearcher(email="tester@example.com")
+
+    search_handle = MagicMock()
+    fetch_handle = MagicMock()
+    with (
+        patch("pubmed_mcp.searcher.Entrez.esearch", return_value=search_handle) as esearch,
+        patch(
+            "pubmed_mcp.searcher.Entrez.read",
+            side_effect=[
+                {"Count": "2", "WebEnv": "env", "QueryKey": "1"},
+                parsed,
+            ],
+        ),
+        patch("pubmed_mcp.searcher.Entrez.efetch", return_value=fetch_handle) as efetch,
+        patch("pubmed_mcp.searcher.time.sleep") as sleep,
+    ):
+        articles = searcher.search("cancer", start_date="2023/01/01", max_results=10)
+
+    esearch.assert_called_once()
+    assert "2023/01/01" in esearch.call_args.kwargs["term"]
+    efetch.assert_called_once()
+    sleep.assert_not_called()
+    search_handle.close.assert_called_once()
+    fetch_handle.close.assert_called_once()
+    assert [a.pmid for a in articles] == ["11111111", "22222222"]
+
+
+def test_search_zero_results():
+    searcher = PubMedSearcher(email="tester@example.com")
+    with (
+        patch("pubmed_mcp.searcher.Entrez.esearch", return_value=MagicMock()),
+        patch("pubmed_mcp.searcher.Entrez.read", return_value={"Count": "0"}),
+        patch("pubmed_mcp.searcher.Entrez.efetch") as efetch,
+    ):
+        assert searcher.search("nothing") == []
+    efetch.assert_not_called()
+
+
+def test_search_esearch_error_is_not_empty_list():
+    searcher = PubMedSearcher(email="tester@example.com")
+    with (
+        patch("pubmed_mcp.searcher.Entrez.esearch", side_effect=OSError("NCBI down")),
+        pytest.raises(PubMedSearchError, match="NCBI down"),
+    ):
+        searcher.search("cancer")
+
+
+def test_search_all_batches_failed():
+    searcher = PubMedSearcher(email="tester@example.com")
+    with (
+        patch("pubmed_mcp.searcher.Entrez.esearch", return_value=MagicMock()),
+        patch(
+            "pubmed_mcp.searcher.Entrez.read",
+            return_value={"Count": "2", "WebEnv": "env", "QueryKey": "1"},
+        ),
+        patch("pubmed_mcp.searcher.Entrez.efetch", side_effect=OSError("timeout")),
+        pytest.raises(PubMedSearchError, match="All fetch batches failed"),
+    ):
+        searcher.search("cancer")
+
+
+def test_fetch_by_pmids():
+    parsed = _read_fixture()
+    searcher = PubMedSearcher(email="tester@example.com")
+    with (
+        patch("pubmed_mcp.searcher.Entrez.efetch", return_value=MagicMock()) as efetch,
+        patch("pubmed_mcp.searcher.Entrez.read", return_value=parsed),
+    ):
+        articles = searcher.fetch_by_pmids(["11111111", "22222222"])
+    assert efetch.call_args.kwargs["id"] == "11111111,22222222"
+    assert [a.pmid for a in articles] == ["11111111", "22222222"]
+    assert searcher.fetch_by_pmids([]) == []
+    assert searcher.fetch_by_pmids(["  "]) == []
