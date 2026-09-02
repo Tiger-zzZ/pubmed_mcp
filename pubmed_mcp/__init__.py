@@ -4,7 +4,9 @@ from pubmed_mcp.models import Article
 from pubmed_mcp.searcher import PubMedSearchError, PubMedSearcher
 from pubmed_mcp.analysis import (
     comprehensive,
+    deduplicate_articles,
     keyword_analysis,
+    mesh_category_stats,
     publication_counts,
     stats_overview,
 )
@@ -16,7 +18,9 @@ __all__ = [
     "PubMedSearchError",
     "PubMedSearcher",
     "comprehensive",
+    "deduplicate_articles",
     "keyword_analysis",
+    "mesh_category_stats",
     "publication_counts",
     "stats_overview",
 ]

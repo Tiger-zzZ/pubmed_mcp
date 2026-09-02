@@ -15,6 +15,12 @@ logger = logging.getLogger(__name__)
 BATCH_SIZE = 100
 BATCH_SLEEP_SECONDS = 1
 
+_ELINK_NAMES = {
+    "neighbor": "pubmed_pubmed",
+    "citedin": "pubmed_pubmed_citedin",
+    "refs": "pubmed_pubmed_refs",
+}
+
 
 class PubMedSearchError(Exception):
     """Raised when an Entrez search or fetch fails."""
@@ -182,22 +188,6 @@ class PubMedSearcher:
             raise PubMedSearchError("All fetch batches failed")
         return articles
 
-    def fetch_by_pmids(self, pmids: list[str]) -> list[Article]:
-        ids = [pmid.strip() for pmid in pmids if pmid and str(pmid).strip()]
-        if not ids:
-            return []
-        try:
-            handle = Entrez.efetch(
-                db="pubmed",
-                id=",".join(ids),
-                retmode="xml",
-            )
-            records = Entrez.read(handle)
-            handle.close()
-        except Exception as exc:
-            raise PubMedSearchError(f"efetch failed: {exc}") from exc
-        return [parse_pubmed_record(record) for record in records.get("PubmedArticle") or []]
-
     def _fetch_history_batch(
         self,
         webenv: str,
@@ -216,3 +206,75 @@ class PubMedSearcher:
         records = Entrez.read(handle)
         handle.close()
         return [parse_pubmed_record(record) for record in records.get("PubmedArticle") or []]
+
+    def fetch_by_pmids(self, pmids: list[str]) -> list[Article]:
+        ids = [pmid.strip() for pmid in pmids if pmid and str(pmid).strip()]
+        if not ids:
+            return []
+        try:
+            handle = Entrez.efetch(
+                db="pubmed",
+                id=",".join(ids),
+                retmode="xml",
+            )
+            records = Entrez.read(handle)
+            handle.close()
+        except Exception as exc:
+            raise PubMedSearchError(f"efetch failed: {exc}") from exc
+        return [parse_pubmed_record(record) for record in records.get("PubmedArticle") or []]
+
+    def find_related(
+        self,
+        pmids: list[str],
+        link_type: str = "neighbor",
+        max_related: int = 20,
+    ) -> dict:
+        ids = [str(pmid).strip() for pmid in pmids if str(pmid).strip()]
+        if not ids:
+            return {
+                "source_pmids": [],
+                "related_pmids": [],
+                "link_type": link_type,
+                "count": 0,
+            }
+        linkname = _ELINK_NAMES.get(link_type)
+        if not linkname:
+            raise PubMedSearchError(
+                f"Unknown link_type: {link_type}. Use neighbor, citedin, or refs."
+            )
+        try:
+            handle = Entrez.elink(
+                dbfrom="pubmed",
+                db="pubmed",
+                id=",".join(ids),
+                linkname=linkname,
+            )
+            result = Entrez.read(handle)
+            handle.close()
+        except Exception as exc:
+            raise PubMedSearchError(f"elink failed: {exc}") from exc
+
+        related: list[str] = []
+        seen: set[str] = set()
+        linksets = result if isinstance(result, list) else [result]
+        for linkset in linksets:
+            for linksetdb in (linkset or {}).get("LinkSetDb") or []:
+                for link in (linksetdb or {}).get("Link") or []:
+                    pmid = str((link or {}).get("Id") or "").strip()
+                    if pmid and pmid not in seen:
+                        seen.add(pmid)
+                        related.append(pmid)
+                        if len(related) >= max_related:
+                            return {
+                                "source_pmids": ids,
+                                "related_pmids": related,
+                                "link_type": link_type,
+                                "count": len(related),
+                            }
+
+        return {
+            "source_pmids": ids,
+            "related_pmids": related,
+            "link_type": link_type,
+            "count": len(related),
+        }

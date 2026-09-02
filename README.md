@@ -70,13 +70,16 @@ Windows 可以把 `command` 改成 `cmd`，`args` 前面加 `/c`。
 
 | 工具 | 作用 |
 |---|---|
-| `search_pubmed` | 按查询检索，保存为 JSON。日期 `YYYY/MM/DD`，起止都可以省略。`max_results` 默认 1000。 |
+| `search_pubmed` | 按查询检索，保存为 JSON。日期 `YYYY/MM/DD`，起止都可以省略。`max_results` 默认 1000。`deduplicate=true` 时按 PMID / DOI / 标题去重后再保存。 |
 | `fetch_by_pmid` | 按 PMID 拉取（逗号 / 分号分隔，或列表）。 |
+| `find_related` | 用 ELink 找相关文献。`link_type`：`neighbor`（相似，默认）、`citedin`（被引）、`refs`（参考文献）。`max_related` 默认 20。 |
 | `list_result_files` | 列出 `results/` 里的 JSON。 |
 | `analyze_research_keywords` | 关键词频次和按月趋势。`top_n` 默认 20。 |
 | `analyze_publication_count` | 按时间段统计发文量。`months_per_period` 默认 3。 |
 | `generate_comprehensive_analysis` | 上面两项合在一起。 |
 | `stats_overview` | 篇数、日期跨度、主要期刊和关键词。 |
+| `mesh_category_stats` | 按关键词前缀粗分到疾病 / 药物 / 术式等类别，不是完整 MeSH 树。 |
+| `deduplicate_articles` | 对已有 JSON 按 PMID > DOI > 标题去重，另存一份。 |
 | `export_articles` | 从 JSON 导出 `bibtex` 或 `csv`。 |
 
 `output_filename` 只当文件名前缀，实际文件名会再拼上时间戳。

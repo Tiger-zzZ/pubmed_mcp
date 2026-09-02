@@ -149,3 +149,51 @@ def stats_overview(articles: list[Article], top_n: int = 10) -> dict:
             {"year": year, "count": years[year]} for year in sorted(years)
         ],
     }
+
+
+MESH_CATEGORY_MAP = {
+    "Diseases": ["disease", "disorder", "syndrome", "infection", "cancer", "pathogen"],
+    "Drugs": ["drug", "medication", "therapy", "chemical", "compound", "vaccine", "antibiotic"],
+    "Procedures": ["surgery", "procedure", "intervention", "surgical", "treatment", "operation"],
+    "Chemical": ["chemical", "compound", "molecule", "substance"],
+    "Gene": ["gene", "genetic", "mutation", "allele", "polymorphism"],
+    "Biological": ["biological", "organism", "bacteria", "virus", "cell", "tissue"],
+    "Clinical": ["clinical", "trial", "patient", "case", "cohort", "epidemiology"],
+    "Diagnostic": ["diagnostic", "test", "screening", "imaging", "laboratory"],
+    "Environmental": ["environmental", "pollution", "exposure", "risk", "hazard"],
+}
+
+
+def mesh_category_stats(articles: list[Article]) -> dict:
+    """Bucket keywords into coarse categories by prefix match."""
+    category_counts: Counter[str] = Counter()
+    for article in articles:
+        for keyword in article.keywords:
+            kw_lower = keyword.lower()
+            for category, prefixes in MESH_CATEGORY_MAP.items():
+                if any(kw_lower.startswith(prefix) for prefix in prefixes):
+                    category_counts[category] += 1
+                    break
+
+    by_category = dict(category_counts.most_common())
+    return {
+        "total": len(articles),
+        "by_category": by_category,
+        "top_categories": [
+            {"category": category, "count": count}
+            for category, count in by_category.items()
+        ],
+    }
+
+
+def deduplicate_articles(articles: list[Article]) -> list[Article]:
+    """Keep first article per PMID, else DOI, else normalized title."""
+    seen: set[str] = set()
+    deduped: list[Article] = []
+    for article in articles:
+        key = article.pmid or article.doi or article.title.lower().strip()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        deduped.append(article)
+    return deduped

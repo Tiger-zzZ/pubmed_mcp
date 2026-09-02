@@ -142,3 +142,43 @@ def test_fetch_by_pmids():
     assert [a.pmid for a in articles] == ["11111111", "22222222"]
     assert searcher.fetch_by_pmids([]) == []
     assert searcher.fetch_by_pmids(["  "]) == []
+
+
+def test_find_related_parses_elink_linksets():
+    searcher = PubMedSearcher(email="tester@example.com")
+    elink_result = [
+        {
+            "LinkSetDb": [
+                {
+                    "LinkName": "pubmed_pubmed",
+                    "Link": [{"Id": "12345678"}, {"Id": "87654321"}, {"Id": "12345678"}],
+                }
+            ]
+        }
+    ]
+    handle = MagicMock()
+    with (
+        patch("pubmed_mcp.searcher.Entrez.elink", return_value=handle) as elink,
+        patch("pubmed_mcp.searcher.Entrez.read", return_value=elink_result),
+    ):
+        result = searcher.find_related(["11111111"], max_related=2)
+
+    elink.assert_called_once()
+    assert elink.call_args.kwargs["linkname"] == "pubmed_pubmed"
+    handle.close.assert_called_once()
+    assert result["related_pmids"] == ["12345678", "87654321"]
+    assert result["count"] == 2
+    assert result["link_type"] == "neighbor"
+    assert result["source_pmids"] == ["11111111"]
+
+
+def test_find_related_empty_and_unknown_link_type():
+    searcher = PubMedSearcher(email="tester@example.com")
+    assert searcher.find_related([]) == {
+        "source_pmids": [],
+        "related_pmids": [],
+        "link_type": "neighbor",
+        "count": 0,
+    }
+    with pytest.raises(PubMedSearchError, match="Unknown link_type"):
+        searcher.find_related(["11111111"], link_type="not-a-link")

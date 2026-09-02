@@ -13,7 +13,9 @@ from mcp.server.fastmcp import FastMCP
 
 from pubmed_mcp.analysis import (
     comprehensive,
+    deduplicate_articles as _deduplicate_articles,
     keyword_analysis,
+    mesh_category_stats as _mesh_category_stats,
     publication_counts,
     stats_overview as compute_stats_overview,
 )
@@ -84,6 +86,7 @@ def search_pubmed(
     end_date: str | None = None,
     max_results: int = 1000,
     output_filename: str | None = None,
+    deduplicate: bool = False,
 ) -> dict[str, Any]:
     """Search PubMed and save matching articles as JSON.
 
@@ -101,6 +104,9 @@ def search_pubmed(
         )
         if not articles:
             return {"success": False, "error": "No results found for the given criteria."}
+
+        if deduplicate:
+            articles = _deduplicate_articles(articles)
 
         json_name = _output_json_name(output_filename)
         save_json(articles, _results_dir() / json_name)
@@ -274,7 +280,67 @@ def export_articles(filename: str, format: str) -> dict[str, Any]:
 
 @mcp.tool()
 def stats_overview(filename: str, top_n: int = 10) -> dict[str, Any]:
-    """Summarize article count, date span, top journals, and top keywords."""
+    """Summarize article count, date span, top journals, and keywords."""
+    try:
+        articles = load_json(_json_path(filename))
+        if not articles:
+            return {"success": False, "error": "No articles found in the file."}
+        overview = compute_stats_overview(articles, top_n=top_n)
+        overview["file_analyzed"] = filename
+        return {"success": True, "overview": overview}
+    except Exception as exc:
+        logger.error("stats_overview failed: %s", exc, exc_info=True)
+        return {"success": False, "error": str(exc)}
+
+
+@mcp.tool()
+def find_related(
+    pmids: str | list[str],
+    link_type: str = "neighbor",
+    max_related: int = 20,
+) -> dict[str, Any]:
+    """Find related PubMed IDs via ELink (neighbor, citedin, or refs)."""
+    try:
+        ids = _normalize_pmids(pmids)
+        if not ids:
+            return {"success": False, "error": "No PMIDs provided."}
+        searcher = _searcher()
+        result = searcher.find_related(ids, link_type=link_type, max_related=max_related)
+        return {"success": True, **result}
+    except PubMedSearchError as exc:
+        logger.error("find_related failed: %s", exc)
+        return {"success": False, "error": str(exc)}
+    except Exception as exc:
+        logger.error("find_related failed: %s", exc, exc_info=True)
+        return {"success": False, "error": str(exc)}
+
+
+@mcp.tool()
+def deduplicate_articles(filename: str) -> dict[str, Any]:
+    """Deduplicate a JSON results file by PMID, then DOI, then title."""
+    try:
+        articles = load_json(_json_path(filename))
+        if not articles:
+            return {"success": False, "error": "No articles found in the file."}
+        deduped = _deduplicate_articles(articles)
+        json_name = _output_json_name(f"{Path(filename).stem}_dedup")
+        save_json(deduped, _results_dir() / json_name)
+        return {
+            "success": True,
+            "source_file": filename,
+            "json_file": json_name,
+            "original_count": len(articles),
+            "article_count": len(deduped),
+            "removed": len(articles) - len(deduped),
+        }
+    except Exception as exc:
+        logger.error("deduplicate_articles failed: %s", exc, exc_info=True)
+        return {"success": False, "error": str(exc)}
+
+
+@mcp.tool()
+def mesh_category_stats(filename: str) -> dict[str, Any]:
+    """Count keywords in a JSON results file by coarse MeSH-like categories."""
     try:
         articles = load_json(_json_path(filename))
         if not articles:
@@ -282,10 +348,11 @@ def stats_overview(filename: str, top_n: int = 10) -> dict[str, Any]:
         return {
             "success": True,
             "file_analyzed": filename,
-            "overview": compute_stats_overview(articles, top_n=top_n),
+            "article_count": len(articles),
+            "stats": _mesh_category_stats(articles),
         }
     except Exception as exc:
-        logger.error("stats_overview failed: %s", exc, exc_info=True)
+        logger.error("mesh_category_stats failed: %s", exc, exc_info=True)
         return {"success": False, "error": str(exc)}
 
 

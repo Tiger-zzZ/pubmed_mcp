@@ -1,6 +1,8 @@
 from pubmed_mcp.analysis import (
     comprehensive,
+    deduplicate_articles,
     keyword_analysis,
+    mesh_category_stats,
     publication_counts,
     stats_overview,
 )
@@ -105,4 +107,42 @@ def test_comprehensive_and_stats_overview():
     assert overview["publications_per_year"] == [
         {"year": 2022, "count": 1},
         {"year": 2023, "count": 1},
+    ]
+
+
+def test_mesh_category_stats_prefix_buckets():
+    articles = [
+        _article(pmid="1", keywords=["cancer", "drug", "surgery"]),
+        _article(pmid="2", keywords=["genetic", "unknown-term"]),
+    ]
+    stats = mesh_category_stats(articles)
+    assert stats["total"] == 2
+    assert stats["by_category"]["Diseases"] == 1
+    assert stats["by_category"]["Drugs"] == 1
+    assert stats["by_category"]["Procedures"] == 1
+    assert stats["by_category"]["Gene"] == 1
+    assert "Other" not in stats["by_category"]
+    assert stats["top_categories"][0]["count"] >= 1
+
+
+def test_mesh_category_stats_empty():
+    stats = mesh_category_stats([])
+    assert stats == {"total": 0, "by_category": {}, "top_categories": []}
+
+
+def test_deduplicate_articles_pmid_doi_title():
+    articles = [
+        _article(pmid="1", doi="10.1/a", title="Same Title"),
+        _article(pmid="1", doi="10.1/b", title="Other"),
+        _article(pmid="", doi="10.1/c", title="DOI paper"),
+        _article(pmid="", doi="10.1/c", title="DOI paper copy"),
+        _article(pmid="", doi="", title="  Title Case  "),
+        _article(pmid="", doi="", title="title case"),
+        _article(pmid="", doi="", title=""),
+    ]
+    deduped = deduplicate_articles(articles)
+    assert [a.pmid or a.doi or a.title for a in deduped] == [
+        "1",
+        "10.1/c",
+        "  Title Case  ",
     ]
