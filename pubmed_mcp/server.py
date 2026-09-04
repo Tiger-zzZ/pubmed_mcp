@@ -316,6 +316,43 @@ def find_related(
 
 
 @mcp.tool()
+def fetch_related_details(
+    pmids: str | list[str],
+    link_type: str = "neighbor",
+    max_related: int = 20,
+    output_filename: str | None = None,
+) -> dict[str, Any]:
+    """Fetch full records for articles related to the given PMIDs and save as JSON."""
+    try:
+        ids = _normalize_pmids(pmids)
+        if not ids:
+            return {"success": False, "error": "No PMIDs provided."}
+        searcher = _searcher()
+        related = searcher.find_related(ids, link_type=link_type, max_related=max_related)
+        related_pmids = related["related_pmids"]
+        if not related_pmids:
+            return {"success": False, "error": "No related articles found."}
+        articles = searcher.fetch_by_pmids(related_pmids)
+        if not articles:
+            return {"success": False, "error": "No articles found for the related PMIDs."}
+
+        json_name = _output_json_name(output_filename or "related")
+        save_json(articles, _results_dir() / json_name)
+        return {
+            "success": True,
+            "source_pmids": ids,
+            "json_file": json_name,
+            "article_count": len(articles),
+        }
+    except PubMedSearchError as exc:
+        logger.error("fetch_related_details failed: %s", exc)
+        return {"success": False, "error": str(exc)}
+    except Exception as exc:
+        logger.error("fetch_related_details failed: %s", exc, exc_info=True)
+        return {"success": False, "error": str(exc)}
+
+
+@mcp.tool()
 def deduplicate_articles(filename: str) -> dict[str, Any]:
     """Deduplicate a JSON results file by PMID, then DOI, then title."""
     try:

@@ -11,6 +11,7 @@ from pubmed_mcp.server import (
     analyze_research_keywords,
     export_articles,
     fetch_by_pmid,
+    fetch_related_details,
     generate_comprehensive_analysis,
     list_result_files,
     search_pubmed,
@@ -143,6 +144,47 @@ def test_fetch_by_pmid_propagates_error(tmp_path: Path, monkeypatch: pytest.Monk
         result = fetch_by_pmid(["1"])
     assert result["success"] is False
     assert "boom" in result["error"]
+
+
+def test_fetch_related_details_saves_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NCBI_USER_EMAIL", "tester@example.com")
+
+    with patch("pubmed_mcp.server.PubMedSearcher") as searcher_cls:
+        searcher = searcher_cls.return_value
+        searcher.find_related.return_value = {
+            "source_pmids": ["1"],
+            "related_pmids": ["2"],
+            "link_type": "neighbor",
+            "count": 1,
+        }
+        searcher.fetch_by_pmids.return_value = [_article()]
+        result = fetch_related_details(["1"], max_related=5)
+
+    assert result["success"] is True
+    assert result["source_pmids"] == ["1"]
+    assert result["article_count"] == 1
+    json_path = tmp_path / "results" / result["json_file"]
+    assert json_path.exists()
+    searcher.find_related.assert_called_once_with(
+        ["1"], link_type="neighbor", max_related=5
+    )
+    searcher.fetch_by_pmids.assert_called_once_with(["2"])
+
+
+def test_fetch_related_details_no_related(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NCBI_USER_EMAIL", "tester@example.com")
+    with patch("pubmed_mcp.server.PubMedSearcher") as searcher_cls:
+        searcher_cls.return_value.find_related.return_value = {
+            "source_pmids": ["1"],
+            "related_pmids": [],
+            "link_type": "neighbor",
+            "count": 0,
+        }
+        result = fetch_related_details("1")
+    assert result["success"] is False
+    assert "No related" in result["error"]
 
 
 def test_export_articles_bibtex_and_csv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
