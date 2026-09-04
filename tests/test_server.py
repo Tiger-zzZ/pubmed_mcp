@@ -54,6 +54,24 @@ def test_search_pubmed_saves_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert kwargs["end_date"] is None
 
 
+def test_search_pubmed_passes_filters(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NCBI_USER_EMAIL", "tester@example.com")
+
+    with patch("pubmed_mcp.server.PubMedSearcher") as searcher_cls:
+        searcher_cls.return_value.search.return_value = [_article()]
+        result = search_pubmed(
+            "cancer",
+            publication_type="Meta-Analysis",
+            free_fulltext_only=True,
+        )
+
+    assert result["success"] is True
+    kwargs = searcher_cls.return_value.search.call_args.kwargs
+    assert kwargs["publication_type"] == "Meta-Analysis"
+    assert kwargs["free_fulltext_only"] is True
+
+
 def test_search_pubmed_missing_email(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("NCBI_USER_EMAIL", raising=False)

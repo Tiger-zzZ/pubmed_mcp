@@ -87,10 +87,14 @@ def search_pubmed(
     max_results: int = 1000,
     output_filename: str | None = None,
     deduplicate: bool = False,
+    publication_type: str | None = None,
+    free_fulltext_only: bool = False,
 ) -> dict[str, Any]:
     """Search PubMed and save matching articles as JSON.
 
-    Dates use YYYY/MM/DD. Either bound may be omitted.
+    Dates use YYYY/MM/DD. Either bound may be omitted. publication_type takes
+    values like Review, Clinical Trial, or Meta-Analysis; free_fulltext_only
+    keeps only articles with free full text.
     """
     try:
         _validate_date("start_date", start_date)
@@ -101,6 +105,8 @@ def search_pubmed(
             start_date=start_date,
             end_date=end_date,
             max_results=max_results,
+            publication_type=publication_type,
+            free_fulltext_only=free_fulltext_only,
         )
         if not articles:
             return {"success": False, "error": "No results found for the given criteria."}

@@ -51,6 +51,30 @@ def test_build_search_term_date_filters():
     )
 
 
+def test_build_search_term_publication_type_and_free_fulltext():
+    query = "cancer[Title]"
+    assert (
+        build_search_term(query, publication_type="Review")
+        == 'cancer[Title] AND "Review"[pt]'
+    )
+    assert (
+        build_search_term(query, free_fulltext_only=True)
+        == "cancer[Title] AND loattrfree full text[sb]"
+    )
+    assert (
+        build_search_term(
+            query,
+            end_date="2023/12/31",
+            publication_type="Randomized Controlled Trial",
+            free_fulltext_only=True,
+        )
+        == "cancer[Title] AND "
+        "('1900/01/01'[Date - Publication] : '2023/12/31'[Date - Publication]) AND "
+        '"Randomized Controlled Trial"[pt] AND loattrfree full text[sb]'
+    )
+    assert build_search_term(query, publication_type="  ") == query
+
+
 def test_parse_fixture_xml():
     parsed = _read_fixture()
     articles = [parse_pubmed_record(record) for record in parsed["PubmedArticle"]]

@@ -30,24 +30,25 @@ def build_search_term(
     query: str,
     start_date: str | None = None,
     end_date: str | None = None,
+    publication_type: str | None = None,
+    free_fulltext_only: bool = False,
 ) -> str:
-    """Append an optional publication-date filter. Dates are YYYY/MM/DD."""
-    if start_date and end_date:
-        return (
-            f"{query} AND ('{start_date}'[Date - Publication] : "
-            f"'{end_date}'[Date - Publication])"
-        )
-    if start_date:
-        return (
-            f"{query} AND ('{start_date}'[Date - Publication] : "
-            f"'3000/01/01'[Date - Publication])"
-        )
-    if end_date:
-        return (
-            f"{query} AND ('1900/01/01'[Date - Publication] : "
-            f"'{end_date}'[Date - Publication])"
-        )
-    return query
+    """Append optional date, publication-type, and free-full-text filters.
+
+    Dates are YYYY/MM/DD. Common publication types: Review, Clinical Trial,
+    Randomized Controlled Trial, Meta-Analysis, Systematic Review,
+    Practice Guideline. Other values are passed through as-is.
+    """
+    term = query
+    if start_date or end_date:
+        lower = start_date or "1900/01/01"
+        upper = end_date or "3000/01/01"
+        term += f" AND ('{lower}'[Date - Publication] : '{upper}'[Date - Publication])"
+    if publication_type and publication_type.strip():
+        term += f' AND "{publication_type.strip()}"[pt]'
+    if free_fulltext_only:
+        term += " AND loattrfree full text[sb]"
+    return term
 
 
 def _text(value: Any) -> str:
@@ -187,8 +188,16 @@ class PubMedSearcher:
         start_date: str | None = None,
         end_date: str | None = None,
         max_results: int = 1000,
+        publication_type: str | None = None,
+        free_fulltext_only: bool = False,
     ) -> list[Article]:
-        term = build_search_term(query, start_date, end_date)
+        term = build_search_term(
+            query,
+            start_date,
+            end_date,
+            publication_type=publication_type,
+            free_fulltext_only=free_fulltext_only,
+        )
         logger.info("Searching PubMed with query: %s", term)
         try:
             handle = Entrez.esearch(
