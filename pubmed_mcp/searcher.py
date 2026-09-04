@@ -132,6 +132,46 @@ def parse_pubmed_record(record: dict) -> Article:
     )
 
 
+def parse_summary_doc(doc: dict) -> dict:
+    """Turn a parsed esummary DocSum into a flat dict of basic fields."""
+    fields: dict[str, Any] = {}
+    for item in doc.get("Item") or []:
+        name = _attr(item, "Name")
+        if name:
+            fields[name] = item
+
+    def _str(name: str) -> str:
+        value = fields.get(name)
+        if value is None or isinstance(value, list):
+            return ""
+        return _text(value)
+
+    authors_raw = fields.get("AuthorList")
+    authors = (
+        [str(a).strip() for a in authors_raw if str(a).strip()]
+        if isinstance(authors_raw, list)
+        else []
+    )
+
+    doi = _str("DOI")
+    if not doi:
+        article_ids = fields.get("ArticleIds")
+        if isinstance(article_ids, list):
+            for entry in article_ids:
+                if _attr(entry, "Name") == "doi":
+                    doi = str(entry).strip()
+                    break
+
+    return {
+        "pmid": _text(doc.get("Id")),
+        "title": _str("Title"),
+        "journal": _str("FullJournalName") or _str("Source"),
+        "pubdate": _str("PubDate"),
+        "authors_first3": authors[:3],
+        "doi": doi,
+    }
+
+
 class PubMedSearcher:
     def __init__(self, email: str, api_key: str | None = None):
         if not email:
@@ -222,6 +262,23 @@ class PubMedSearcher:
         except Exception as exc:
             raise PubMedSearchError(f"efetch failed: {exc}") from exc
         return [parse_pubmed_record(record) for record in records.get("PubmedArticle") or []]
+
+    def summarize(self, pmids: list[str]) -> list[dict]:
+        """Fetch lightweight per-PMID summaries via esummary; nothing is saved."""
+        ids = [str(pmid).strip() for pmid in pmids if str(pmid).strip()]
+        if not ids:
+            return []
+        try:
+            handle = Entrez.esummary(
+                db="pubmed",
+                id=",".join(ids),
+                retmode="xml",
+            )
+            docs = Entrez.read(handle)
+            handle.close()
+        except Exception as exc:
+            raise PubMedSearchError(f"esummary failed: {exc}") from exc
+        return [parse_summary_doc(doc) for doc in docs]
 
     def find_related(
         self,

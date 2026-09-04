@@ -13,6 +13,7 @@ from pubmed_mcp.server import (
     fetch_by_pmid,
     fetch_related_details,
     generate_comprehensive_analysis,
+    get_summaries,
     list_result_files,
     search_pubmed,
     stats_overview,
@@ -144,6 +145,30 @@ def test_fetch_by_pmid_propagates_error(tmp_path: Path, monkeypatch: pytest.Monk
         result = fetch_by_pmid(["1"])
     assert result["success"] is False
     assert "boom" in result["error"]
+
+
+def test_get_summaries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NCBI_USER_EMAIL", "tester@example.com")
+
+    summary = {
+        "pmid": "1",
+        "title": "A",
+        "journal": "Nature",
+        "pubdate": "2023 Jan",
+        "authors_first3": ["Doe"],
+        "doi": "10.1/x",
+    }
+    with patch("pubmed_mcp.server.PubMedSearcher") as searcher_cls:
+        searcher_cls.return_value.summarize.return_value = [summary]
+        result = get_summaries("1, 2")
+
+    assert result["success"] is True
+    assert result["count"] == 1
+    assert result["summaries"] == [summary]
+    searcher_cls.return_value.summarize.assert_called_once_with(["1", "2"])
+
+    assert get_summaries("  , ")["success"] is False
 
 
 def test_fetch_related_details_saves_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

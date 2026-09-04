@@ -249,6 +249,24 @@ def fetch_by_pmid(
 
 
 @mcp.tool()
+def get_summaries(pmids: str | list[str]) -> dict[str, Any]:
+    """Fetch lightweight summaries (title, journal, date, first authors, DOI) by PMID."""
+    try:
+        ids = _normalize_pmids(pmids)
+        if not ids:
+            return {"success": False, "error": "No PMIDs provided."}
+        searcher = _searcher()
+        summaries = searcher.summarize(ids)
+        return {"success": True, "count": len(summaries), "summaries": summaries}
+    except PubMedSearchError as exc:
+        logger.error("get_summaries failed: %s", exc)
+        return {"success": False, "error": str(exc)}
+    except Exception as exc:
+        logger.error("get_summaries failed: %s", exc, exc_info=True)
+        return {"success": False, "error": str(exc)}
+
+
+@mcp.tool()
 def export_articles(filename: str, format: str) -> dict[str, Any]:
     """Export a JSON results file to BibTeX or CSV."""
     try:

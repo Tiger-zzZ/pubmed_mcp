@@ -14,6 +14,21 @@ from pubmed_mcp.searcher import (
 FIXTURE = Path(__file__).parent / "fixtures" / "sample_efetch.xml"
 
 
+class _Item(str):
+    """str with BioPython-style XML attributes attached."""
+
+    def __new__(cls, value, name):
+        obj = super().__new__(cls, value)
+        obj.attributes = {"Name": name}
+        return obj
+
+
+class _ItemList(list):
+    def __init__(self, values, name):
+        super().__init__(values)
+        self.attributes = {"Name": name}
+
+
 def _read_fixture():
     with FIXTURE.open("rb") as handle:
         return Entrez.read(handle)
@@ -171,6 +186,75 @@ def test_fetch_by_pmids():
     assert [a.pmid for a in articles] == ["11111111", "22222222"]
     assert searcher.fetch_by_pmids([]) == []
     assert searcher.fetch_by_pmids(["  "]) == []
+
+
+def test_summarize_returns_basic_fields():
+    searcher = PubMedSearcher(email="tester@example.com")
+    docsum = [
+        {
+            "Id": "12345678",
+            "Item": [
+                _Item("Some title", "Title"),
+                _Item("2023 Jan 15", "PubDate"),
+                _Item("Example Journal of Medicine", "FullJournalName"),
+                _Item("Ex J Med", "Source"),
+                _ItemList(
+                    [
+                        _Item("Doe Jane", "Author"),
+                        _Item("Smith J", "Author"),
+                        _Item("Lee K", "Author"),
+                        _Item("Park M", "Author"),
+                    ],
+                    "AuthorList",
+                ),
+                _Item("10.1000/example", "DOI"),
+            ],
+        },
+        {
+            "Id": "87654321",
+            "Item": [
+                _Item("Another title", "Title"),
+                _Item("2022 Mar", "PubDate"),
+                _Item("Ex J Med", "Source"),
+                _ItemList(
+                    [
+                        _Item("123", "pubmed"),
+                        _Item("10.2000/other", "doi"),
+                    ],
+                    "ArticleIds",
+                ),
+            ],
+        },
+    ]
+    handle = MagicMock()
+    with (
+        patch("pubmed_mcp.searcher.Entrez.esummary", return_value=handle) as esummary,
+        patch("pubmed_mcp.searcher.Entrez.read", return_value=docsum),
+    ):
+        result = searcher.summarize(["12345678", " 87654321 ", ""])
+
+    esummary.assert_called_once()
+    assert esummary.call_args.kwargs["id"] == "12345678,87654321"
+    handle.close.assert_called_once()
+    assert result == [
+        {
+            "pmid": "12345678",
+            "title": "Some title",
+            "journal": "Example Journal of Medicine",
+            "pubdate": "2023 Jan 15",
+            "authors_first3": ["Doe Jane", "Smith J", "Lee K"],
+            "doi": "10.1000/example",
+        },
+        {
+            "pmid": "87654321",
+            "title": "Another title",
+            "journal": "Ex J Med",
+            "pubdate": "2022 Mar",
+            "authors_first3": [],
+            "doi": "10.2000/other",
+        },
+    ]
+    assert searcher.summarize([]) == []
 
 
 def test_find_related_parses_elink_linksets():
