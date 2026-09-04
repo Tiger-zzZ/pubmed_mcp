@@ -96,6 +96,35 @@ def test_search_returns_articles_from_mocked_entrez():
     assert [a.pmid for a in articles] == ["11111111", "22222222"]
 
 
+def test_search_caps_fetch_retmax_at_remaining_results():
+    parsed = _read_fixture()
+    searcher = PubMedSearcher(email="tester@example.com")
+
+    with (
+        patch("pubmed_mcp.searcher.Entrez.esearch", return_value=MagicMock()),
+        patch(
+            "pubmed_mcp.searcher.Entrez.read",
+            side_effect=[{"Count": "50", "WebEnv": "env", "QueryKey": "1"}, parsed],
+        ),
+        patch("pubmed_mcp.searcher.Entrez.efetch", return_value=MagicMock()) as efetch,
+    ):
+        searcher.search("cancer", max_results=50)
+    efetch.assert_called_once()
+    assert efetch.call_args.kwargs["retmax"] == 50
+
+    with (
+        patch("pubmed_mcp.searcher.Entrez.esearch", return_value=MagicMock()),
+        patch(
+            "pubmed_mcp.searcher.Entrez.read",
+            side_effect=[{"Count": "150", "WebEnv": "env", "QueryKey": "1"}, parsed, parsed],
+        ),
+        patch("pubmed_mcp.searcher.Entrez.efetch", return_value=MagicMock()) as efetch,
+        patch("pubmed_mcp.searcher.time.sleep"),
+    ):
+        searcher.search("cancer", max_results=150)
+    assert [call.kwargs["retmax"] for call in efetch.call_args_list] == [100, 50]
+
+
 def test_search_zero_results():
     searcher = PubMedSearcher(email="tester@example.com")
     with (

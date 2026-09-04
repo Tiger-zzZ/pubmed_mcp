@@ -176,7 +176,7 @@ class PubMedSearcher:
             end = min(start + BATCH_SIZE, limit)
             try:
                 articles.extend(
-                    self._fetch_history_batch(webenv, query_key, start, BATCH_SIZE)
+                    self._fetch_history_batch(webenv, query_key, start, end - start)
                 )
             except Exception as exc:
                 failed_batches += 1
