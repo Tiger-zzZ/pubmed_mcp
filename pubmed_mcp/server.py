@@ -318,6 +318,56 @@ def stats_overview(filename: str, top_n: int = 10) -> dict[str, Any]:
 
 
 @mcp.tool()
+def check_spelling(term: str) -> dict[str, Any]:
+    """Suggest a PubMed spelling correction for a search term."""
+    try:
+        if not term or not term.strip():
+            return {"success": False, "error": "No term provided."}
+        searcher = _searcher()
+        return {"success": True, **searcher.check_spelling(term.strip())}
+    except PubMedSearchError as exc:
+        logger.error("check_spelling failed: %s", exc)
+        return {"success": False, "error": str(exc)}
+    except Exception as exc:
+        logger.error("check_spelling failed: %s", exc, exc_info=True)
+        return {"success": False, "error": str(exc)}
+
+
+@mcp.tool()
+def list_search_fields() -> dict[str, Any]:
+    """List PubMed's searchable fields (e.g. Title, MeSH Terms, Date - Publication)."""
+    try:
+        searcher = _searcher()
+        fields = searcher.list_fields()
+        return {"success": True, "count": len(fields), "fields": fields}
+    except PubMedSearchError as exc:
+        logger.error("list_search_fields failed: %s", exc)
+        return {"success": False, "error": str(exc)}
+    except Exception as exc:
+        logger.error("list_search_fields failed: %s", exc, exc_info=True)
+        return {"success": False, "error": str(exc)}
+
+
+@mcp.tool()
+def match_citations(citations: list[str]) -> dict[str, Any]:
+    """Match raw citation strings to PMIDs. Each entry: journal|year|volume|page|author|key|"""
+    try:
+        rows = [str(c).strip() for c in citations if str(c).strip()]
+        if not rows:
+            return {"success": False, "error": "No citations provided."}
+        searcher = _searcher()
+        matches = searcher.match_citations(rows)
+        found = sum(1 for pmid in matches.values() if pmid)
+        return {"success": True, "matched": found, "matches": matches}
+    except PubMedSearchError as exc:
+        logger.error("match_citations failed: %s", exc)
+        return {"success": False, "error": str(exc)}
+    except Exception as exc:
+        logger.error("match_citations failed: %s", exc, exc_info=True)
+        return {"success": False, "error": str(exc)}
+
+
+@mcp.tool()
 def find_related(
     pmids: str | list[str],
     link_type: str = "neighbor",

@@ -281,6 +281,89 @@ def test_summarize_returns_basic_fields():
     assert searcher.summarize([]) == []
 
 
+def test_check_spelling():
+    searcher = PubMedSearcher(email="tester@example.com")
+    handle = MagicMock()
+    with (
+        patch("pubmed_mcp.searcher.Entrez.espell", return_value=handle) as espell,
+        patch(
+            "pubmed_mcp.searcher.Entrez.read",
+            return_value={
+                "Database": "pubmed",
+                "Query": "breast cnacer",
+                "CorrectedQuery": "breast cancer",
+            },
+        ),
+    ):
+        result = searcher.check_spelling("breast cnacer")
+
+    assert espell.call_args.kwargs["term"] == "breast cnacer"
+    handle.close.assert_called_once()
+    assert result == {
+        "query": "breast cnacer",
+        "corrected_query": "breast cancer",
+        "has_suggestion": True,
+    }
+
+
+def test_check_spelling_no_correction():
+    searcher = PubMedSearcher(email="tester@example.com")
+    with (
+        patch("pubmed_mcp.searcher.Entrez.espell", return_value=MagicMock()),
+        patch(
+            "pubmed_mcp.searcher.Entrez.read",
+            return_value={"Database": "pubmed", "Query": "cancer", "CorrectedQuery": ""},
+        ),
+    ):
+        result = searcher.check_spelling("cancer")
+    assert result["has_suggestion"] is False
+    assert result["corrected_query"] == ""
+
+
+def test_list_fields():
+    searcher = PubMedSearcher(email="tester@example.com")
+    einfo_result = {
+        "DbInfo": {
+            "FieldList": [
+                {"Name": "ALL", "FullName": "All Fields", "Description": "All terms"},
+                {"Name": "TIAB", "FullName": "Title/Abstract", "Description": "Words in title or abstract"},
+            ]
+        }
+    }
+    with (
+        patch("pubmed_mcp.searcher.Entrez.einfo", return_value=MagicMock()) as einfo,
+        patch("pubmed_mcp.searcher.Entrez.read", return_value=einfo_result),
+    ):
+        fields = searcher.list_fields()
+
+    assert einfo.call_args.kwargs["db"] == "pubmed"
+    assert fields == [
+        {"name": "ALL", "full_name": "All Fields", "description": "All terms"},
+        {"name": "TIAB", "full_name": "Title/Abstract", "description": "Words in title or abstract"},
+    ]
+
+
+def test_match_citations_parses_text_response():
+    searcher = PubMedSearcher(email="tester@example.com")
+    handle = MagicMock()
+    handle.read.return_value = (
+        "j chem phys|2009|130|7|conte|citation1|19209965\n"
+        "j fake|2009|1|1|nobody|citation2|NOT_FOUND\n"
+    )
+    rows = [
+        "j chem phys|2009|130|7|conte|citation1|",
+        "j fake|2009|1|1|nobody|citation2|",
+    ]
+    with patch("pubmed_mcp.searcher.Entrez.ecitmatch", return_value=handle) as ecitmatch:
+        result = searcher.match_citations(rows)
+
+    assert ecitmatch.call_args.kwargs["bdata"] == rows
+    handle.close.assert_called_once()
+    assert result == {"citation1": "19209965", "citation2": None}
+    assert searcher.match_citations([]) == {}
+    assert searcher.match_citations(["  "]) == {}
+
+
 def test_find_related_parses_elink_linksets():
     searcher = PubMedSearcher(email="tester@example.com")
     elink_result = [

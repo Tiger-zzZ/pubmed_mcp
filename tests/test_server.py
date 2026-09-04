@@ -9,12 +9,15 @@ from pubmed_mcp.searcher import PubMedSearchError
 from pubmed_mcp.server import (
     analyze_publication_count,
     analyze_research_keywords,
+    check_spelling,
     export_articles,
     fetch_by_pmid,
     fetch_related_details,
     generate_comprehensive_analysis,
     get_summaries,
     list_result_files,
+    list_search_fields,
+    match_citations,
     search_pubmed,
     stats_overview,
 )
@@ -187,6 +190,43 @@ def test_get_summaries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     searcher_cls.return_value.summarize.assert_called_once_with(["1", "2"])
 
     assert get_summaries("  , ")["success"] is False
+
+
+def test_check_spelling_list_fields_match_citations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NCBI_USER_EMAIL", "tester@example.com")
+
+    with patch("pubmed_mcp.server.PubMedSearcher") as searcher_cls:
+        searcher = searcher_cls.return_value
+        searcher.check_spelling.return_value = {
+            "query": "cnacer",
+            "corrected_query": "cancer",
+            "has_suggestion": True,
+        }
+        searcher.list_fields.return_value = [
+            {"name": "ALL", "full_name": "All Fields", "description": "All terms"}
+        ]
+        searcher.match_citations.return_value = {"c1": "19209965", "c2": None}
+
+        spelling = check_spelling("cnacer")
+        fields = list_search_fields()
+        matches = match_citations(["j chem phys|2009|130|7|conte|c1|", "x|1|1|1|y|c2|"])
+
+    assert spelling["success"] is True
+    assert spelling["corrected_query"] == "cancer"
+    assert fields["success"] is True
+    assert fields["count"] == 1
+    assert matches["success"] is True
+    assert matches["matched"] == 1
+    assert matches["matches"] == {"c1": "19209965", "c2": None}
+    searcher.match_citations.assert_called_once_with(
+        ["j chem phys|2009|130|7|conte|c1|", "x|1|1|1|y|c2|"]
+    )
+
+    assert check_spelling("  ")["success"] is False
+    assert match_citations([])["success"] is False
 
 
 def test_fetch_related_details_saves_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

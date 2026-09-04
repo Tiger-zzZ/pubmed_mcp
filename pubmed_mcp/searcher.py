@@ -289,6 +289,68 @@ class PubMedSearcher:
             raise PubMedSearchError(f"esummary failed: {exc}") from exc
         return [parse_summary_doc(doc) for doc in docs]
 
+    def check_spelling(self, term: str) -> dict:
+        """Return espell's corrected query for a search term."""
+        try:
+            handle = Entrez.espell(db="pubmed", term=term)
+            result = Entrez.read(handle)
+            handle.close()
+        except Exception as exc:
+            raise PubMedSearchError(f"espell failed: {exc}") from exc
+        corrected = _text(result.get("CorrectedQuery"))
+        return {
+            "query": _text(result.get("Query")) or term,
+            "corrected_query": corrected,
+            "has_suggestion": bool(corrected) and corrected != term,
+        }
+
+    def list_fields(self) -> list[dict]:
+        """List PubMed's searchable fields via einfo."""
+        try:
+            handle = Entrez.einfo(db="pubmed")
+            result = Entrez.read(handle)
+            handle.close()
+        except Exception as exc:
+            raise PubMedSearchError(f"einfo failed: {exc}") from exc
+        field_list = (result.get("DbInfo") or {}).get("FieldList") or []
+        return [
+            {
+                "name": _text(field.get("Name")),
+                "full_name": _text(field.get("FullName")),
+                "description": _text(field.get("Description")),
+            }
+            for field in field_list
+        ]
+
+    def match_citations(self, citations: list[str]) -> dict:
+        """Match raw citation strings to PMIDs via ecitmatch.
+
+        Each citation uses the pipe format: journal|year|volume|page|author|key|
+        Returns {key: pmid or None}.
+        """
+        rows = [str(c).strip() for c in citations if str(c).strip()]
+        if not rows:
+            return {}
+        try:
+            handle = Entrez.ecitmatch(db="pubmed", bdata=rows, retmode="xml")
+            raw = handle.read()
+            handle.close()
+        except Exception as exc:
+            raise PubMedSearchError(f"ecitmatch failed: {exc}") from exc
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", errors="replace")
+
+        matches: dict[str, str | None] = {}
+        for line in str(raw).splitlines():
+            fields = line.split("|")
+            if len(fields) < 7:
+                continue
+            key = fields[5].strip()
+            pmid = fields[6].strip()
+            if key:
+                matches[key] = pmid if pmid.isdigit() else None
+        return matches
+
     def find_related(
         self,
         pmids: list[str],
