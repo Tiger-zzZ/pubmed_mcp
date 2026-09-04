@@ -101,11 +101,15 @@ def parse_pubmed_record(record: dict) -> Article:
         abstract_parts.append(_text(raw_abstract))
 
     keywords: list[str] = []
+    mesh_major_topics: list[str] = []
     for heading in medline.get("MeshHeadingList") or []:
         if isinstance(heading, dict) and heading.get("DescriptorName"):
-            name = _text(heading["DescriptorName"])
+            descriptor = heading["DescriptorName"]
+            name = _text(descriptor)
             if name:
                 keywords.append(name)
+                if _attr(descriptor, "MajorTopicYN") == "Y":
+                    mesh_major_topics.append(name)
     for keyword_list in medline.get("KeywordList") or []:
         items = keyword_list if isinstance(keyword_list, list) else [keyword_list]
         for keyword in items:
@@ -128,6 +132,7 @@ def parse_pubmed_record(record: dict) -> Article:
         publication_date=parse_pub_date(journal_issue.get("PubDate") or {}),
         abstract=" ".join(abstract_parts).strip(),
         keywords=keywords,
+        mesh_major_topics=mesh_major_topics,
         pmid=_text(medline.get("PMID")),
         doi=doi,
     )

@@ -18,6 +18,7 @@ from pubmed_mcp.server import (
     list_result_files,
     list_search_fields,
     match_citations,
+    mesh_category_stats,
     search_pubmed,
     stats_overview,
 )
@@ -302,3 +303,19 @@ def test_stats_overview_tool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert result["success"] is True
     assert result["overview"]["article_count"] == 1
     assert result["overview"]["top_keywords"][0]["keyword"] == "cancer"
+
+
+def test_mesh_category_stats_major_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(tmp_path)
+    article = Article(
+        title="A",
+        keywords=["cancer", "surgery"],
+        mesh_major_topics=["cancer"],
+        pmid="1",
+    )
+    save_json([article], tmp_path / "results" / "sample.json")
+
+    result = mesh_category_stats("sample.json", major_only=True)
+    assert result["success"] is True
+    assert result["major_only"] is True
+    assert result["stats"]["by_category"] == {"Diseases": 1}

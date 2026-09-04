@@ -130,6 +130,20 @@ def test_mesh_category_stats_empty():
     assert stats == {"total": 0, "by_category": {}, "top_categories": []}
 
 
+def test_mesh_category_stats_major_only():
+    articles = [
+        _article(
+            pmid="1",
+            keywords=["cancer", "surgery"],
+            mesh_major_topics=["cancer"],
+        ),
+        _article(pmid="2", keywords=["genetic"], mesh_major_topics=[]),
+    ]
+    stats = mesh_category_stats(articles, major_only=True)
+    assert stats["total"] == 2
+    assert stats["by_category"] == {"Diseases": 1}
+
+
 def test_deduplicate_articles_pmid_doi_title():
     articles = [
         _article(pmid="1", doi="10.1/a", title="Same Title"),

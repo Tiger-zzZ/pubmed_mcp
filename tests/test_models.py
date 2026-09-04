@@ -24,6 +24,8 @@ def test_article_from_partial_dict():
     assert article.pmid == "42"
     assert article.authors == []
     assert article.doi == ""
+    # JSON written before mesh_major_topics existed still loads
+    assert article.mesh_major_topics == []
 
 
 def test_parse_pub_date_year_month_day():

@@ -164,11 +164,15 @@ MESH_CATEGORY_MAP = {
 }
 
 
-def mesh_category_stats(articles: list[Article]) -> dict:
-    """Bucket keywords into coarse categories by prefix match."""
+def mesh_category_stats(articles: list[Article], major_only: bool = False) -> dict:
+    """Bucket keywords into coarse categories by prefix match.
+
+    With major_only=True, only MeSH descriptors flagged as major topics count.
+    """
     category_counts: Counter[str] = Counter()
     for article in articles:
-        for keyword in article.keywords:
+        keywords = article.mesh_major_topics if major_only else article.keywords
+        for keyword in keywords:
             kw_lower = keyword.lower()
             for category, prefixes in MESH_CATEGORY_MAP.items():
                 if any(kw_lower.startswith(prefix) for prefix in prefixes):

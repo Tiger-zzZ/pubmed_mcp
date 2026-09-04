@@ -55,6 +55,7 @@ class Article:
     publication_date: str = ""
     abstract: str = ""
     keywords: list[str] = field(default_factory=list)
+    mesh_major_topics: list[str] = field(default_factory=list)
     pmid: str = ""
     doi: str = ""
 
@@ -70,6 +71,7 @@ class Article:
             publication_date=str(data.get("publication_date") or ""),
             abstract=str(data.get("abstract") or ""),
             keywords=list(data.get("keywords") or []),
+            mesh_major_topics=list(data.get("mesh_major_topics") or []),
             pmid=str(data.get("pmid") or ""),
             doi=str(data.get("doi") or ""),
         )

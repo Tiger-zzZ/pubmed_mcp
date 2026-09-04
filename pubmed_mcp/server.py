@@ -450,8 +450,11 @@ def deduplicate_articles(filename: str) -> dict[str, Any]:
 
 
 @mcp.tool()
-def mesh_category_stats(filename: str) -> dict[str, Any]:
-    """Count keywords in a JSON results file by coarse MeSH-like categories."""
+def mesh_category_stats(filename: str, major_only: bool = False) -> dict[str, Any]:
+    """Count keywords in a JSON results file by coarse MeSH-like categories.
+
+    With major_only=True, only MeSH descriptors marked as major topics count.
+    """
     try:
         articles = load_json(_json_path(filename))
         if not articles:
@@ -460,7 +463,8 @@ def mesh_category_stats(filename: str) -> dict[str, Any]:
             "success": True,
             "file_analyzed": filename,
             "article_count": len(articles),
-            "stats": _mesh_category_stats(articles),
+            "major_only": major_only,
+            "stats": _mesh_category_stats(articles, major_only=major_only),
         }
     except Exception as exc:
         logger.error("mesh_category_stats failed: %s", exc, exc_info=True)

@@ -90,6 +90,7 @@ def test_parse_fixture_xml():
     assert "METHODS: Methods text." in first.abstract
     assert "Prostatic Neoplasms" in first.keywords
     assert "immunotherapy" in first.keywords
+    assert first.mesh_major_topics == ["Prostatic Neoplasms"]
     assert first.doi == "10.1000/example.doi"
 
     second = articles[1]
@@ -98,6 +99,7 @@ def test_parse_fixture_xml():
     assert second.publication_date == "2022 Mar"
     assert second.abstract == "Plain abstract without labels."
     assert second.keywords == ["cancer"]
+    assert second.mesh_major_topics == []
     assert second.doi == ""
 
 
