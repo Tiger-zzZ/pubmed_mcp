@@ -1,0 +1,4 @@
+interface:
+  display_name: "PubMed Literature"
+  short_description: "Find, screen, and export PubMed citations"
+  default_prompt: "Use $pubmed-literature to screen saved PubMed records and export selected citations to RIS."
