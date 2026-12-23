@@ -20,11 +20,14 @@ def results_dir(base: str | Path | None = None) -> Path:
     return path
 
 
-def save_json(articles: list[Article], path: str | Path) -> Path:
+def save_json(
+    articles: list[Article], path: str | Path, *, metadata: dict | None = None
+) -> Path:
     filepath = Path(path)
     filepath.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "metadata": {
+            **(metadata or {}),
             "export_time": datetime.now().isoformat(),
             "article_count": len(articles),
         },

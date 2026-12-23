@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from contextlib import closing
 from typing import Any
 
 from Bio import Entrez
@@ -26,6 +27,11 @@ class PubMedSearchError(Exception):
     """Raised when an Entrez search or fetch fails."""
 
 
+def _read_xml(handle: Any) -> Any:
+    with closing(handle):
+        return Entrez.read(handle)
+
+
 def build_search_term(
     query: str,
     start_date: str | None = None,
@@ -39,7 +45,9 @@ def build_search_term(
     Randomized Controlled Trial, Meta-Analysis, Systematic Review,
     Practice Guideline. Other values are passed through as-is.
     """
-    term = query
+    term = query.strip()
+    if not term:
+        raise ValueError("A PubMed query is required")
     if start_date or end_date:
         lower = start_date or "1900/01/01"
         upper = end_date or "3000/01/01"
@@ -140,41 +148,16 @@ def parse_pubmed_record(record: dict) -> Article:
 
 def parse_summary_doc(doc: dict) -> dict:
     """Turn a parsed esummary DocSum into a flat dict of basic fields."""
-    fields: dict[str, Any] = {}
-    for item in doc.get("Item") or []:
-        name = _attr(item, "Name")
-        if name:
-            fields[name] = item
-
-    def _str(name: str) -> str:
-        value = fields.get(name)
-        if value is None or isinstance(value, list):
-            return ""
-        return _text(value)
-
-    authors_raw = fields.get("AuthorList")
-    authors = (
-        [str(a).strip() for a in authors_raw if str(a).strip()]
-        if isinstance(authors_raw, list)
-        else []
-    )
-
-    doi = _str("DOI")
-    if not doi:
-        article_ids = fields.get("ArticleIds")
-        if isinstance(article_ids, list):
-            for entry in article_ids:
-                if _attr(entry, "Name") == "doi":
-                    doi = str(entry).strip()
-                    break
-
+    # Entrez.read promotes XML Item names to dictionary keys.
+    authors = [_text(author) for author in doc.get("AuthorList") or [] if author]
+    article_ids = doc.get("ArticleIds") or {}
     return {
         "pmid": _text(doc.get("Id")),
-        "title": _str("Title"),
-        "journal": _str("FullJournalName") or _str("Source"),
-        "pubdate": _str("PubDate"),
+        "title": _text(doc.get("Title")),
+        "journal": _text(doc.get("FullJournalName")) or _text(doc.get("Source")),
+        "pubdate": _text(doc.get("PubDate")),
         "authors_first3": authors[:3],
-        "doi": doi,
+        "doi": _text(doc.get("DOI")) or _text(article_ids.get("doi")),
     }
 
 
@@ -196,6 +179,23 @@ class PubMedSearcher:
         publication_type: str | None = None,
         free_fulltext_only: bool = False,
     ) -> list[Article]:
+        articles, _ = self.search_with_details(
+            query, start_date, end_date, max_results, publication_type, free_fulltext_only
+        )
+        return articles
+
+    def search_with_details(
+        self,
+        query: str,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        max_results: int = 1000,
+        publication_type: str | None = None,
+        free_fulltext_only: bool = False,
+    ) -> tuple[list[Article], dict[str, Any]]:
+        """Return articles and distinguish a search limit from missing batches."""
+        if not 1 <= max_results <= 10_000:
+            raise ValueError("max_results must be between 1 and 10000")
         term = build_search_term(
             query,
             start_date,
@@ -203,29 +203,20 @@ class PubMedSearcher:
             publication_type=publication_type,
             free_fulltext_only=free_fulltext_only,
         )
-        logger.info("Searching PubMed with query: %s", term)
         try:
-            handle = Entrez.esearch(
-                db="pubmed",
-                term=term,
-                retmax=max_results,
-                usehistory="y",
+            results = _read_xml(
+                Entrez.esearch(db="pubmed", term=term, retmax=max_results, usehistory="y")
             )
-            results = Entrez.read(handle)
-            handle.close()
+            count = int(results["Count"])
+            if count:
+                webenv = results["WebEnv"]
+                query_key = results["QueryKey"]
         except Exception as exc:
             raise PubMedSearchError(f"esearch failed: {exc}") from exc
 
-        count = int(results.get("Count") or 0)
-        if count == 0:
-            return []
-
-        webenv = results["WebEnv"]
-        query_key = results["QueryKey"]
         articles: list[Article] = []
-        failed_batches = 0
+        failed_batches: list[dict[str, int]] = []
         limit = min(count, max_results)
-
         for start in range(0, limit, BATCH_SIZE):
             end = min(start + BATCH_SIZE, limit)
             try:
@@ -233,14 +224,24 @@ class PubMedSearcher:
                     self._fetch_history_batch(webenv, query_key, start, end - start)
                 )
             except Exception as exc:
-                failed_batches += 1
+                failed_batches.append({"offset": start, "size": end - start})
                 logger.error("Error fetching batch %s to %s: %s", start + 1, end, exc)
             if end < limit:
                 time.sleep(BATCH_SLEEP_SECONDS)
 
-        if not articles and failed_batches:
-            raise PubMedSearchError("All fetch batches failed")
-        return articles
+        if count and not articles:
+            if failed_batches:
+                raise PubMedSearchError("All fetch batches failed")
+            raise PubMedSearchError("PubMed matched records but returned no articles")
+        return articles, {
+            "search_term": term,
+            "total_count": count,
+            "requested_count": limit,
+            "fetched_count": len(articles),
+            "truncated": limit < count,
+            "partial": len(articles) < limit,
+            "failed_batches": failed_batches,
+        }
 
     def _fetch_history_batch(
         self,
@@ -249,16 +250,16 @@ class PubMedSearcher:
         start: int,
         batch_size: int,
     ) -> list[Article]:
-        handle = Entrez.efetch(
-            db="pubmed",
-            retstart=start,
-            retmax=batch_size,
-            webenv=webenv,
-            query_key=query_key,
-            retmode="xml",
+        records = _read_xml(
+            Entrez.efetch(
+                db="pubmed",
+                retstart=start,
+                retmax=batch_size,
+                WebEnv=webenv,
+                query_key=query_key,
+                retmode="xml",
+            )
         )
-        records = Entrez.read(handle)
-        handle.close()
         return [parse_pubmed_record(record) for record in records.get("PubmedArticle") or []]
 
     def fetch_by_pmids(self, pmids: list[str]) -> list[Article]:
@@ -266,13 +267,9 @@ class PubMedSearcher:
         if not ids:
             return []
         try:
-            handle = Entrez.efetch(
-                db="pubmed",
-                id=",".join(ids),
-                retmode="xml",
+            records = _read_xml(
+                Entrez.efetch(db="pubmed", id=",".join(ids), retmode="xml")
             )
-            records = Entrez.read(handle)
-            handle.close()
         except Exception as exc:
             raise PubMedSearchError(f"efetch failed: {exc}") from exc
         return [parse_pubmed_record(record) for record in records.get("PubmedArticle") or []]
@@ -283,13 +280,9 @@ class PubMedSearcher:
         if not ids:
             return []
         try:
-            handle = Entrez.esummary(
-                db="pubmed",
-                id=",".join(ids),
-                retmode="xml",
+            docs = _read_xml(
+                Entrez.esummary(db="pubmed", id=",".join(ids), retmode="xml")
             )
-            docs = Entrez.read(handle)
-            handle.close()
         except Exception as exc:
             raise PubMedSearchError(f"esummary failed: {exc}") from exc
         return [parse_summary_doc(doc) for doc in docs]
@@ -297,9 +290,7 @@ class PubMedSearcher:
     def check_spelling(self, term: str) -> dict:
         """Return espell's corrected query for a search term."""
         try:
-            handle = Entrez.espell(db="pubmed", term=term)
-            result = Entrez.read(handle)
-            handle.close()
+            result = _read_xml(Entrez.espell(db="pubmed", term=term))
         except Exception as exc:
             raise PubMedSearchError(f"espell failed: {exc}") from exc
         corrected = _text(result.get("CorrectedQuery"))
@@ -312,9 +303,7 @@ class PubMedSearcher:
     def list_fields(self) -> list[dict]:
         """List PubMed's searchable fields via einfo."""
         try:
-            handle = Entrez.einfo(db="pubmed")
-            result = Entrez.read(handle)
-            handle.close()
+            result = _read_xml(Entrez.einfo(db="pubmed"))
         except Exception as exc:
             raise PubMedSearchError(f"einfo failed: {exc}") from exc
         field_list = (result.get("DbInfo") or {}).get("FieldList") or []
@@ -336,10 +325,20 @@ class PubMedSearcher:
         rows = [str(c).strip() for c in citations if str(c).strip()]
         if not rows:
             return {}
+        keys: set[str] = set()
+        for row in rows:
+            fields = row.removesuffix("|").split("|")
+            if len(fields) != 6 or not fields[5].strip() or len(row.splitlines()) != 1:
+                raise ValueError("Expected journal|year|volume|page|author|key|")
+            key = fields[5].strip()
+            if key in keys:
+                raise ValueError("Each citation must have a unique key")
+            keys.add(key)
+
+        # Biopython expects one CR-delimited string or a list of dictionaries.
         try:
-            handle = Entrez.ecitmatch(db="pubmed", bdata=rows, retmode="xml")
-            raw = handle.read()
-            handle.close()
+            with closing(Entrez.ecitmatch(db="pubmed", bdata="\r".join(rows))) as handle:
+                raw = handle.read()
         except Exception as exc:
             raise PubMedSearchError(f"ecitmatch failed: {exc}") from exc
         if isinstance(raw, bytes):
@@ -354,6 +353,8 @@ class PubMedSearcher:
             pmid = fields[6].strip()
             if key:
                 matches[key] = pmid if pmid.isdigit() else None
+        if matches.keys() != keys:
+            raise PubMedSearchError("ECitMatch returned unexpected or missing citation keys")
         return matches
 
     def find_related(
@@ -370,25 +371,24 @@ class PubMedSearcher:
                 "link_type": link_type,
                 "count": 0,
             }
+        if max_related < 1:
+            raise ValueError("max_related must be positive")
         linkname = _ELINK_NAMES.get(link_type)
         if not linkname:
             raise PubMedSearchError(
                 f"Unknown link_type: {link_type}. Use neighbor, citedin, or refs."
             )
         try:
-            handle = Entrez.elink(
-                dbfrom="pubmed",
-                db="pubmed",
-                id=",".join(ids),
-                linkname=linkname,
+            result = _read_xml(
+                Entrez.elink(
+                    dbfrom="pubmed", db="pubmed", id=",".join(ids), linkname=linkname
+                )
             )
-            result = Entrez.read(handle)
-            handle.close()
         except Exception as exc:
             raise PubMedSearchError(f"elink failed: {exc}") from exc
 
         related: list[str] = []
-        seen: set[str] = set()
+        seen = set(ids)
         linksets = result if isinstance(result, list) else [result]
         for linkset in linksets:
             for linksetdb in (linkset or {}).get("LinkSetDb") or []:

@@ -48,8 +48,14 @@ def _results_dir() -> Path:
 
 
 def _validate_date(label: str, value: str | None) -> None:
-    if value and not DATE_PATTERN.match(value):
+    if value is None:
+        return
+    if not DATE_PATTERN.fullmatch(value):
         raise ValueError(f"Invalid {label} format: {value}. Must be YYYY/MM/DD")
+    try:
+        datetime.strptime(value, "%Y/%m/%d")
+    except ValueError as exc:
+        raise ValueError(f"Invalid calendar date for {label}: {value}") from exc
 
 
 def _searcher() -> PubMedSearcher:
@@ -99,8 +105,10 @@ def search_pubmed(
     try:
         _validate_date("start_date", start_date)
         _validate_date("end_date", end_date)
+        if start_date and end_date and end_date < start_date:
+            raise ValueError("end_date must be on or after start_date")
         searcher = _searcher()
-        articles = searcher.search(
+        articles, details = searcher.search_with_details(
             query=advanced_search,
             start_date=start_date,
             end_date=end_date,
@@ -115,10 +123,11 @@ def search_pubmed(
             articles = _deduplicate_articles(articles)
 
         json_name = _output_json_name(output_filename)
-        save_json(articles, _results_dir() / json_name)
+        save_json(articles, _results_dir() / json_name, metadata=details)
         return {
             "success": True,
-            "message": f"Search completed successfully. Found {len(articles)} articles.",
+            **details,
+            "message": f"Saved {len(articles)} articles.",
             "json_file": json_name,
             "article_count": len(articles),
         }
@@ -220,7 +229,15 @@ def _normalize_pmids(pmids: str | list[str]) -> list[str]:
         values = pmids.replace(";", ",").split(",")
     else:
         values = pmids
-    return [str(pmid).strip() for pmid in values if str(pmid).strip()]
+    ids = list(dict.fromkeys(value.strip() for value in values if value.strip()))
+    if any(not re.fullmatch(r"[1-9][0-9]*", pmid) for pmid in ids):
+        raise ValueError("PMIDs must be positive integers")
+    return ids
+
+
+def _coverage(requested: list[str], received: set[str]) -> dict[str, Any]:
+    missing = [pmid for pmid in requested if pmid not in received]
+    return {"partial": bool(missing), "missing_pmids": missing}
 
 
 @mcp.tool()
@@ -239,9 +256,11 @@ def fetch_by_pmid(
             return {"success": False, "error": "No articles found for the given PMIDs."}
 
         json_name = _output_json_name(output_filename)
-        save_json(articles, _results_dir() / json_name)
+        coverage = _coverage(ids, {article.pmid for article in articles})
+        save_json(articles, _results_dir() / json_name, metadata=coverage)
         return {
             "success": True,
+            **coverage,
             "message": f"Fetched {len(articles)} articles.",
             "json_file": json_name,
             "article_count": len(articles),
@@ -263,7 +282,12 @@ def get_summaries(pmids: str | list[str]) -> dict[str, Any]:
             return {"success": False, "error": "No PMIDs provided."}
         searcher = _searcher()
         summaries = searcher.summarize(ids)
-        return {"success": True, "count": len(summaries), "summaries": summaries}
+        return {
+            "success": True,
+            **_coverage(ids, {summary["pmid"] for summary in summaries}),
+            "count": len(summaries),
+            "summaries": summaries,
+        }
     except PubMedSearchError as exc:
         logger.error("get_summaries failed: %s", exc)
         return {"success": False, "error": str(exc)}
@@ -411,9 +435,11 @@ def fetch_related_details(
             return {"success": False, "error": "No articles found for the related PMIDs."}
 
         json_name = _output_json_name(output_filename or "related")
-        save_json(articles, _results_dir() / json_name)
+        coverage = _coverage(related_pmids, {article.pmid for article in articles})
+        save_json(articles, _results_dir() / json_name, metadata=coverage)
         return {
             "success": True,
+            **coverage,
             "source_pmids": ids,
             "json_file": json_name,
             "article_count": len(articles),

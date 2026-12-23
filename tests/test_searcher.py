@@ -1,3 +1,5 @@
+from io import BytesIO
+from urllib.parse import parse_qs, urlsplit
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -12,21 +14,6 @@ from pubmed_mcp.searcher import (
 )
 
 FIXTURE = Path(__file__).parent / "fixtures" / "sample_efetch.xml"
-
-
-class _Item(str):
-    """str with BioPython-style XML attributes attached."""
-
-    def __new__(cls, value, name):
-        obj = super().__new__(cls, value)
-        obj.attributes = {"Name": name}
-        return obj
-
-
-class _ItemList(list):
-    def __init__(self, values, name):
-        super().__init__(values)
-        self.attributes = {"Name": name}
 
 
 def _read_fixture():
@@ -131,6 +118,7 @@ def test_search_returns_articles_from_mocked_entrez():
     esearch.assert_called_once()
     assert "2023/01/01" in esearch.call_args.kwargs["term"]
     efetch.assert_called_once()
+    assert efetch.call_args.kwargs["WebEnv"] == "env"
     sleep.assert_not_called()
     search_handle.close.assert_called_once()
     fetch_handle.close.assert_called_once()
@@ -216,52 +204,39 @@ def test_fetch_by_pmids():
 
 def test_summarize_returns_basic_fields():
     searcher = PubMedSearcher(email="tester@example.com")
-    docsum = [
-        {
-            "Id": "12345678",
-            "Item": [
-                _Item("Some title", "Title"),
-                _Item("2023 Jan 15", "PubDate"),
-                _Item("Example Journal of Medicine", "FullJournalName"),
-                _Item("Ex J Med", "Source"),
-                _ItemList(
-                    [
-                        _Item("Doe Jane", "Author"),
-                        _Item("Smith J", "Author"),
-                        _Item("Lee K", "Author"),
-                        _Item("Park M", "Author"),
-                    ],
-                    "AuthorList",
-                ),
-                _Item("10.1000/example", "DOI"),
-            ],
-        },
-        {
-            "Id": "87654321",
-            "Item": [
-                _Item("Another title", "Title"),
-                _Item("2022 Mar", "PubDate"),
-                _Item("Ex J Med", "Source"),
-                _ItemList(
-                    [
-                        _Item("123", "pubmed"),
-                        _Item("10.2000/other", "doi"),
-                    ],
-                    "ArticleIds",
-                ),
-            ],
-        },
-    ]
-    handle = MagicMock()
-    with (
-        patch("pubmed_mcp.searcher.Entrez.esummary", return_value=handle) as esummary,
-        patch("pubmed_mcp.searcher.Entrez.read", return_value=docsum),
-    ):
+    handle = BytesIO(b'''<?xml version="1.0"?>
+<!DOCTYPE eSummaryResult SYSTEM "https://www.ncbi.nlm.nih.gov/entrez/query/DTD/esummary-v1.dtd">
+<eSummaryResult>
+  <DocSum>
+    <Id>12345678</Id>
+    <Item Name="Title" Type="String">Some title</Item>
+    <Item Name="PubDate" Type="Date">2023 Jan 15</Item>
+    <Item Name="FullJournalName" Type="String">Example Journal of Medicine</Item>
+    <Item Name="Source" Type="String">Ex J Med</Item>
+    <Item Name="AuthorList" Type="List">
+      <Item Name="Author" Type="String">Doe Jane</Item>
+      <Item Name="Author" Type="String">Smith J</Item>
+      <Item Name="Author" Type="String">Lee K</Item>
+      <Item Name="Author" Type="String">Park M</Item>
+    </Item>
+    <Item Name="DOI" Type="String">10.1000/example</Item>
+  </DocSum>
+  <DocSum>
+    <Id>87654321</Id>
+    <Item Name="Title" Type="String">Another title</Item>
+    <Item Name="PubDate" Type="Date">2022 Mar</Item>
+    <Item Name="Source" Type="String">Ex J Med</Item>
+    <Item Name="ArticleIds" Type="List">
+      <Item Name="doi" Type="String">10.2000/other</Item>
+    </Item>
+  </DocSum>
+</eSummaryResult>''')
+    with patch.object(Entrez, "esummary", return_value=handle) as esummary:
         result = searcher.summarize(["12345678", " 87654321 ", ""])
 
     esummary.assert_called_once()
     assert esummary.call_args.kwargs["id"] == "12345678,87654321"
-    handle.close.assert_called_once()
+    assert handle.closed
     assert result == [
         {
             "pmid": "12345678",
@@ -356,10 +331,11 @@ def test_match_citations_parses_text_response():
         "j chem phys|2009|130|7|conte|citation1|",
         "j fake|2009|1|1|nobody|citation2|",
     ]
-    with patch("pubmed_mcp.searcher.Entrez.ecitmatch", return_value=handle) as ecitmatch:
+    with patch.object(Entrez, "_open", return_value=handle) as send:
         result = searcher.match_citations(rows)
 
-    assert ecitmatch.call_args.kwargs["bdata"] == rows
+    request = send.call_args.args[0]
+    assert parse_qs(urlsplit(request.full_url).query)["bdata"] == ["\r".join(rows)]
     handle.close.assert_called_once()
     assert result == {"citation1": "19209965", "citation2": None}
     assert searcher.match_citations([]) == {}
@@ -373,7 +349,7 @@ def test_find_related_parses_elink_linksets():
             "LinkSetDb": [
                 {
                     "LinkName": "pubmed_pubmed",
-                    "Link": [{"Id": "12345678"}, {"Id": "87654321"}, {"Id": "12345678"}],
+                    "Link": [{"Id": "11111111"}, {"Id": "12345678"}, {"Id": "87654321"}],
                 }
             ]
         }
@@ -404,3 +380,42 @@ def test_find_related_empty_and_unknown_link_type():
     }
     with pytest.raises(PubMedSearchError, match="Unknown link_type"):
         searcher.find_related(["11111111"], link_type="not-a-link")
+
+
+def test_partial_search_distinguishes_limit_from_fetch_failure():
+    searcher = PubMedSearcher(email="tester@example.com")
+    with (
+        patch.object(Entrez, "esearch", return_value=MagicMock()),
+        patch.object(Entrez, "read", return_value={"Count": "222", "WebEnv": "e", "QueryKey": "1"}),
+        patch.object(
+            searcher, "_fetch_history_batch",
+            side_effect=[OSError("timeout"), [parse_pubmed_record({})]],
+        ),
+        patch("pubmed_mcp.searcher.time.sleep"),
+    ):
+        articles, details = searcher.search_with_details("example", max_results=101)
+
+    assert len(articles) == 1
+    assert details == {
+        "search_term": "example",
+        "total_count": 222,
+        "requested_count": 101,
+        "fetched_count": 1,
+        "partial": True,
+        "truncated": True,
+        "failed_batches": [{"offset": 0, "size": 100}],
+    }
+
+
+def test_invalid_search_and_citation_inputs_are_local():
+    searcher = PubMedSearcher(email="tester@example.com")
+    with patch.object(Entrez, "_open") as send:
+        for query, limit in [("   ", 1), ("example", 0), ("example", 10001)]:
+            with pytest.raises(ValueError):
+                searcher.search(query, max_results=limit)
+        row = "j fake|2009|1|1|nobody|key|"
+        with pytest.raises(ValueError, match="unique"):
+            searcher.match_citations([row, row])
+        with pytest.raises(ValueError, match="Expected"):
+            searcher.match_citations(["malformed"])
+    send.assert_not_called()

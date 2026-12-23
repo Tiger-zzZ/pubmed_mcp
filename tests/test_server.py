@@ -43,7 +43,7 @@ def test_search_pubmed_saves_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     monkeypatch.delenv("NCBI_USER_API_KEY", raising=False)
 
     with patch("pubmed_mcp.server.PubMedSearcher") as searcher_cls:
-        searcher_cls.return_value.search.return_value = [_article()]
+        searcher_cls.return_value.search_with_details.return_value = ([_article()], {"partial": False})
         result = search_pubmed("cancer[Title]", start_date="2023/01/01")
 
     assert result["success"] is True
@@ -52,8 +52,9 @@ def test_search_pubmed_saves_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert json_path.exists()
     payload = json.loads(json_path.read_text(encoding="utf-8"))
     assert payload["articles"][0]["pmid"] == "1"
-    searcher_cls.return_value.search.assert_called_once()
-    kwargs = searcher_cls.return_value.search.call_args.kwargs
+    assert payload["metadata"]["partial"] is result["partial"] is False
+    searcher_cls.return_value.search_with_details.assert_called_once()
+    kwargs = searcher_cls.return_value.search_with_details.call_args.kwargs
     assert kwargs["start_date"] == "2023/01/01"
     assert kwargs["end_date"] is None
 
@@ -63,7 +64,7 @@ def test_search_pubmed_passes_filters(tmp_path: Path, monkeypatch: pytest.Monkey
     monkeypatch.setenv("NCBI_USER_EMAIL", "tester@example.com")
 
     with patch("pubmed_mcp.server.PubMedSearcher") as searcher_cls:
-        searcher_cls.return_value.search.return_value = [_article()]
+        searcher_cls.return_value.search_with_details.return_value = ([_article()], {"partial": False})
         result = search_pubmed(
             "cancer",
             publication_type="Meta-Analysis",
@@ -71,7 +72,7 @@ def test_search_pubmed_passes_filters(tmp_path: Path, monkeypatch: pytest.Monkey
         )
 
     assert result["success"] is True
-    kwargs = searcher_cls.return_value.search.call_args.kwargs
+    kwargs = searcher_cls.return_value.search_with_details.call_args.kwargs
     assert kwargs["publication_type"] == "Meta-Analysis"
     assert kwargs["free_fulltext_only"] is True
 
@@ -90,7 +91,7 @@ def test_search_pubmed_propagates_search_error(
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("NCBI_USER_EMAIL", "tester@example.com")
     with patch("pubmed_mcp.server.PubMedSearcher") as searcher_cls:
-        searcher_cls.return_value.search.side_effect = PubMedSearchError("esearch failed: boom")
+        searcher_cls.return_value.search_with_details.side_effect = PubMedSearchError("esearch failed: boom")
         result = search_pubmed("cancer")
     assert result["success"] is False
     assert "boom" in result["error"]
@@ -103,6 +104,8 @@ def test_search_pubmed_rejects_bad_date(tmp_path: Path, monkeypatch: pytest.Monk
     result = search_pubmed("cancer", start_date="2023-01-01")
     assert result["success"] is False
     assert "YYYY/MM/DD" in result["error"]
+    assert "calendar" in search_pubmed("example", start_date="2023/02/29")["error"]
+    assert "end_date" in search_pubmed("example", "2023/01/02", "2023/01/01")["error"]
 
 
 def test_list_and_analyze_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -152,6 +155,7 @@ def test_fetch_by_pmid_saves_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
 def test_fetch_by_pmid_empty_list(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("NCBI_USER_EMAIL", "tester@example.com")
+    assert "positive" in fetch_by_pmid("1, -2")["error"]
     result = fetch_by_pmid("  , ; ")
     assert result["success"] is False
     assert "No PMIDs" in result["error"]
@@ -188,6 +192,7 @@ def test_get_summaries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert result["success"] is True
     assert result["count"] == 1
     assert result["summaries"] == [summary]
+    assert result["partial"] and result["missing_pmids"] == ["2"]
     searcher_cls.return_value.summarize.assert_called_once_with(["1", "2"])
 
     assert get_summaries("  , ")["success"] is False
