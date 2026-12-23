@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import json
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from io import StringIO
 from pathlib import Path
 
@@ -35,7 +35,7 @@ def save_json(
     payload = {
         "metadata": {
             **(metadata or {}),
-            "export_time": datetime.now().isoformat(),
+            "export_time": datetime.now(timezone.utc).isoformat(),
             "article_count": len(articles),
         },
         "articles": [article.to_dict() for article in articles],

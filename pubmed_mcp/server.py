@@ -39,6 +39,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("pubmed-mcp")
 
+DEDUPLICATION_METHOD = "First record per PMID, else DOI, else normalized title"
 DATE_PATTERN = re.compile(r"^\d{4}/\d{2}/\d{2}$")
 
 mcp = FastMCP(
@@ -138,20 +139,22 @@ def search_pubmed(
             publication_type=publication_type,
             free_fulltext_only=free_fulltext_only,
         )
-        if not articles:
-            return {"success": False, "error": "No results found for the given criteria."}
-
+        details["operation"] = "search_pubmed"
         if deduplicate:
+            original_count = len(articles)
             articles = _deduplicate_articles(articles)
+            details["deduplication"] = DEDUPLICATION_METHOD
+            details["removed"] = original_count - len(articles)
 
         save_json(articles, _results_dir() / json_name, metadata=details)
-        return {
-            "success": True,
-            **details,
-            "message": f"Saved {len(articles)} articles.",
-            "json_file": json_name,
-            "article_count": len(articles),
-        }
+        result = {**details, "json_file": json_name, "article_count": len(articles)}
+        if not articles:
+            return {
+                "success": False,
+                "error": "No results found for the given criteria.",
+                **result,
+            }
+        return {"success": True, "message": f"Saved {len(articles)} articles.", **result}
     except PubMedSearchError as exc:
         logger.error("PubMed search failed: %s", exc)
         return {"success": False, "error": str(exc)}
@@ -278,7 +281,10 @@ def fetch_by_pmid(
             return {"success": False, "error": "No articles found for the given PMIDs."}
 
         coverage = _coverage(ids, {article.pmid for article in articles})
-        save_json(articles, _results_dir() / json_name, metadata=coverage)
+        save_json(
+            articles, _results_dir() / json_name,
+            metadata={"operation": "fetch_by_pmid", "requested_count": len(ids), **coverage},
+        )
         return {
             "success": True,
             **coverage,
@@ -532,7 +538,17 @@ def fetch_related_details(
             return {"success": False, "error": "No articles found for the related PMIDs."}
 
         coverage = _coverage(related_pmids, {article.pmid for article in articles})
-        save_json(articles, _results_dir() / json_name, metadata=coverage)
+        save_json(
+            articles, _results_dir() / json_name,
+            metadata={
+                "operation": "fetch_related_details",
+                "source_pmids": ids,
+                "link_type": link_type,
+                "max_related": max_related,
+                "requested_count": len(related_pmids),
+                **coverage,
+            },
+        )
         return {
             "success": True,
             **coverage,
@@ -557,6 +573,11 @@ def deduplicate_articles(filename: str) -> dict[str, Any]:
             return {"success": False, "error": "No articles found in the file."}
         deduped = _deduplicate_articles(articles)
         json_name = _output_json_name(f"{Path(filename).stem}_dedup")
+        metadata.update(
+            source_file=filename,
+            deduplication=DEDUPLICATION_METHOD,
+            removed=len(articles) - len(deduped),
+        )
         save_json(deduped, _results_dir() / json_name, metadata=metadata)
         return {
             "success": True,

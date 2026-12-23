@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import time
 from contextlib import closing
+from datetime import datetime, timezone
 from typing import Any
 from urllib.error import HTTPError
 
@@ -73,6 +74,15 @@ def _text(value: Any) -> str:
     if isinstance(value, dict):
         return str(value.get("content") or value.get("#text") or "").strip()
     return str(value).strip()
+
+
+def _query_messages(group: dict | None) -> dict[str, list[str]]:
+    # ESearch lists can include empty categories from the XML schema.
+    return {
+        name: [str(value) for value in values]
+        for name, values in (group or {}).items()
+        if values
+    }
 
 
 def _attr(value: Any, key: str) -> str:
@@ -216,6 +226,7 @@ class PubMedSearcher:
             publication_type=publication_type,
             free_fulltext_only=free_fulltext_only,
         )
+        searched_at = datetime.now(timezone.utc).isoformat()
         try:
             results = _read_xml(
                 Entrez.esearch(db="pubmed", term=term, retmax=max_results, usehistory="y")
@@ -247,7 +258,19 @@ class PubMedSearcher:
                 raise PubMedSearchError("All fetch batches failed")
             raise PubMedSearchError("PubMed matched records but returned no articles")
         return articles, {
+            "database": "PubMed",
+            "platform": "NCBI E-utilities",
+            "searched_at": searched_at,
+            "query": query,
             "search_term": term,
+            "query_translation": _text(results.get("QueryTranslation")) or None,
+            "query_warnings": _query_messages(results.get("WarningList")),
+            "query_errors": _query_messages(results.get("ErrorList")),
+            "start_date": start_date,
+            "end_date": end_date,
+            "publication_type": publication_type.strip() if publication_type else None,
+            "free_fulltext_only": free_fulltext_only,
+            "max_results": max_results,
             "total_count": count,
             "requested_count": limit,
             "fetched_count": len(articles),

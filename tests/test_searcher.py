@@ -399,7 +399,11 @@ def test_partial_search_distinguishes_limit_from_fetch_failure(caplog):
 
     assert "private query" not in caplog.text
     assert len(articles) == 1
-    assert details == {
+    assert details["searched_at"].endswith("+00:00")
+    assert details["database"] == "PubMed"
+    assert details["query_translation"] is None
+    assert details["max_results"] == 101
+    expected = {
         "search_term": "example",
         "total_count": 222,
         "requested_count": 101,
@@ -408,6 +412,7 @@ def test_partial_search_distinguishes_limit_from_fetch_failure(caplog):
         "truncated": True,
         "failed_batches": [{"offset": 0, "size": 100}],
     }
+    assert {key: details[key] for key in expected} == expected
 
 
 def test_invalid_search_and_citation_inputs_are_local():

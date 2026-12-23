@@ -389,3 +389,35 @@ def test_result_directory_must_not_be_symlink(tmp_path: Path, monkeypatch: pytes
     (tmp_path / "results").symlink_to(tmp_path / "other", target_is_directory=True)
     assert not list_result_files()["success"]
     assert not read_articles("a.json")["success"]
+
+
+def test_zero_hit_search_keeps_actual_search_details(tmp_path, monkeypatch):
+    from io import BytesIO
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NCBI_USER_EMAIL", "tester@example.com")
+    monkeypatch.delenv("NCBI_USER_API_KEY", raising=False)
+    xml = BytesIO(b'''<?xml version="1.0"?>
+<!DOCTYPE eSearchResult SYSTEM "https://eutils.ncbi.nlm.nih.gov/eutils/dtd/20060628/esearch.dtd">
+<eSearchResult>
+  <Count>0</Count><RetMax>0</RetMax><RetStart>0</RetStart>
+  <QueryKey>1</QueryKey><WebEnv>temporary-session</WebEnv>
+  <IdList/><TranslationSet/><QueryTranslation>"bibliometrics"[Title/Abstract]</QueryTranslation>
+  <ErrorList><FieldNotFound>unknown_tag</FieldNotFound></ErrorList>
+  <WarningList><OutputMessage>No items found.</OutputMessage></WarningList>
+</eSearchResult>''')
+    with patch("pubmed_mcp.searcher.Entrez.esearch", return_value=xml) as search:
+        result = search_pubmed("bibliometrics[unknown_tag]", start_date="2024/01/01", max_results=10)
+
+    assert not result["success"] and result["article_count"] == 0
+    page = read_articles(result["json_file"])
+    assert page["success"] and not page["articles"]
+    metadata = page["metadata"]
+    assert metadata["query"] == "bibliometrics[unknown_tag]"
+    assert metadata["search_term"] == search.call_args.kwargs["term"]
+    assert metadata["query_translation"] == '"bibliometrics"[Title/Abstract]'
+    assert metadata["query_warnings"] == {"OutputMessage": ["No items found."]}
+    assert metadata["query_errors"] == {"FieldNotFound": ["unknown_tag"]}
+    assert metadata["start_date"] == "2024/01/01" and metadata["end_date"] is None
+    assert metadata["total_count"] == 0
+    assert "temporary-session" not in json.dumps(metadata)
