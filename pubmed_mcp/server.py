@@ -19,12 +19,15 @@ from pubmed_mcp.analysis import (
     publication_counts,
     stats_overview as compute_stats_overview,
 )
+from pubmed_mcp.models import Article
 from pubmed_mcp.searcher import PubMedSearchError, PubMedSearcher
 from pubmed_mcp.storage import (
     export_bibtex,
     export_csv,
+    export_ris,
     list_json_files,
     load_json,
+    load_result,
     results_dir,
     save_json,
 )
@@ -68,18 +71,31 @@ def _searcher() -> PubMedSearcher:
     return PubMedSearcher(email=email, api_key=api_key or None)
 
 
+def _validate_filename(filename: str) -> None:
+    if (
+        not filename
+        or Path(filename).name != filename
+        or "\\" in filename
+        or ":" in filename
+        or filename in {".", ".."}
+    ):
+        raise ValueError("Use a filename without a directory path")
+
+
 def _json_path(filename: str) -> Path:
+    _validate_filename(filename)
     path = _results_dir() / filename
     if path.suffix != ".json":
         raise ValueError("A .json results file is required")
-    if not path.exists():
-        raise FileNotFoundError(f"File not found: {filename}")
+    if path.is_symlink() or not path.is_file():
+        raise FileNotFoundError(f"Expected a regular file in results: {filename}")
     return path
 
 
 def _output_json_name(output_filename: str | None) -> str:
-    stamp = datetime.now().strftime("%Y%m%d%H%M%S")
+    stamp = datetime.now().strftime("%Y%m%d%H%M%S%f")
     if output_filename:
+        _validate_filename(output_filename)
         stem = Path(output_filename).stem
         return f"{stem}_{stamp}.json"
     return f"pubmed_results_{stamp}.json"
@@ -107,6 +123,7 @@ def search_pubmed(
         _validate_date("end_date", end_date)
         if start_date and end_date and end_date < start_date:
             raise ValueError("end_date must be on or after start_date")
+        json_name = _output_json_name(output_filename)
         searcher = _searcher()
         articles, details = searcher.search_with_details(
             query=advanced_search,
@@ -122,7 +139,6 @@ def search_pubmed(
         if deduplicate:
             articles = _deduplicate_articles(articles)
 
-        json_name = _output_json_name(output_filename)
         save_json(articles, _results_dir() / json_name, metadata=details)
         return {
             "success": True,
@@ -250,12 +266,12 @@ def fetch_by_pmid(
         ids = _normalize_pmids(pmids)
         if not ids:
             return {"success": False, "error": "No PMIDs provided."}
+        json_name = _output_json_name(output_filename)
         searcher = _searcher()
         articles = searcher.fetch_by_pmids(ids)
         if not articles:
             return {"success": False, "error": "No articles found for the given PMIDs."}
 
-        json_name = _output_json_name(output_filename)
         coverage = _coverage(ids, {article.pmid for article in articles})
         save_json(articles, _results_dir() / json_name, metadata=coverage)
         return {
@@ -296,33 +312,108 @@ def get_summaries(pmids: str | list[str]) -> dict[str, Any]:
         return {"success": False, "error": str(exc)}
 
 
+def _select_articles(articles: list[Article], pmids: str | list[str] | None) -> list[Article]:
+    if pmids is None:
+        return articles
+    ids = _normalize_pmids(pmids)
+    if not ids:
+        raise ValueError("No PMIDs provided")
+    by_pmid = {}
+    for article in articles:
+        by_pmid.setdefault(article.pmid, article)
+    missing = [pmid for pmid in ids if pmid not in by_pmid]
+    if missing:
+        raise ValueError(f"PMIDs missing from the saved file: {', '.join(missing)}")
+    return [by_pmid[pmid] for pmid in ids]
+
+
+def _article_page(
+    filename: str,
+    offset: int,
+    limit: int,
+    include_abstract: bool,
+    pmids: str | list[str] | None,
+) -> dict[str, Any]:
+    if offset < 0 or not 1 <= limit <= 50:
+        raise ValueError("offset must be nonnegative and limit must be between 1 and 50")
+    articles, metadata = load_result(_json_path(filename))
+    selected = _select_articles(articles, pmids)
+    page = []
+    for article in selected[offset:offset + limit]:
+        row = article.to_dict()
+        row.pop("citation_authors")
+        if not include_abstract:
+            row.pop("abstract")
+        if article.pmid:
+            row["pubmed_url"] = f"https://pubmed.ncbi.nlm.nih.gov/{article.pmid}/"
+        page.append(row)
+    end = offset + len(page)
+    return {
+        "source_file": filename,
+        "metadata": metadata,
+        "total_count": len(selected),
+        "count": len(page),
+        "offset": offset,
+        "next_offset": end if end < len(selected) else None,
+        "articles": page,
+    }
+
+
 @mcp.tool()
-def export_articles(filename: str, format: str) -> dict[str, Any]:
-    """Export a JSON results file to BibTeX or CSV."""
+def read_articles(
+    filename: str,
+    offset: int = 0,
+    limit: int = 10,
+    include_abstract: bool = False,
+    pmids: str | list[str] | None = None,
+) -> dict[str, Any]:
+    """Page through saved records, optionally in requested PMID order.
+
+    Use a zero-based offset and a limit of 1–50. Set include_abstract to read
+    available abstracts. A null next_offset marks the end of the selection.
+    """
+    try:
+        page = _article_page(filename, offset, limit, include_abstract, pmids)
+        return {"success": True, **page}
+    except (OSError, ValueError) as exc:
+        return {"success": False, "error": str(exc)}
+
+
+@mcp.tool()
+def export_articles(
+    filename: str,
+    format: str,
+    pmids: str | list[str] | None = None,
+) -> dict[str, Any]:
+    """Export a saved result to BibTeX, RIS or CSV. Supply PMIDs for a selection."""
     try:
         export_format = format.strip().lower()
-        if export_format not in {"bibtex", "csv"}:
-            raise ValueError("format must be 'bibtex' or 'csv'")
-        articles = load_json(_json_path(filename))
+        exporters = {
+            "bibtex": (".bib", export_bibtex),
+            "csv": (".csv", export_csv),
+            "ris": (".ris", export_ris),
+        }
+        if export_format not in exporters:
+            raise ValueError("format must be 'bibtex', 'csv' or 'ris'")
+        source = _json_path(filename)
+        articles = _select_articles(load_json(source), pmids)
         if not articles:
             return {"success": False, "error": "No articles found in the file."}
 
-        stem = Path(filename).stem
-        if export_format == "bibtex":
-            out_name = f"{stem}.bib"
-            export_bibtex(articles, _results_dir() / out_name)
-        else:
-            out_name = f"{stem}.csv"
-            export_csv(articles, _results_dir() / out_name)
+        suffix, export = exporters[export_format]
+        output = source.with_suffix(suffix)
+        if pmids is not None or output.exists() or output.is_symlink():
+            stamp = datetime.now().strftime("%Y%m%d%H%M%S%f")
+            output = source.with_name(f"{source.stem}_{stamp}{suffix}")
+        export(articles, output)
         return {
             "success": True,
             "format": export_format,
             "source_file": filename,
-            "export_file": out_name,
+            "export_file": output.name,
             "article_count": len(articles),
         }
-    except Exception as exc:
-        logger.error("export_articles failed: %s", exc, exc_info=True)
+    except (OSError, ValueError) as exc:
         return {"success": False, "error": str(exc)}
 
 
@@ -425,6 +516,7 @@ def fetch_related_details(
         ids = _normalize_pmids(pmids)
         if not ids:
             return {"success": False, "error": "No PMIDs provided."}
+        json_name = _output_json_name(output_filename or "related")
         searcher = _searcher()
         related = searcher.find_related(ids, link_type=link_type, max_related=max_related)
         related_pmids = related["related_pmids"]
@@ -434,7 +526,6 @@ def fetch_related_details(
         if not articles:
             return {"success": False, "error": "No articles found for the related PMIDs."}
 
-        json_name = _output_json_name(output_filename or "related")
         coverage = _coverage(related_pmids, {article.pmid for article in articles})
         save_json(articles, _results_dir() / json_name, metadata=coverage)
         return {
@@ -456,12 +547,12 @@ def fetch_related_details(
 def deduplicate_articles(filename: str) -> dict[str, Any]:
     """Deduplicate a JSON results file by PMID, then DOI, then title."""
     try:
-        articles = load_json(_json_path(filename))
+        articles, metadata = load_result(_json_path(filename))
         if not articles:
             return {"success": False, "error": "No articles found in the file."}
         deduped = _deduplicate_articles(articles)
         json_name = _output_json_name(f"{Path(filename).stem}_dedup")
-        save_json(deduped, _results_dir() / json_name)
+        save_json(deduped, _results_dir() / json_name, metadata=metadata)
         return {
             "success": True,
             "source_file": filename,

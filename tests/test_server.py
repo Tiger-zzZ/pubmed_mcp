@@ -19,6 +19,7 @@ from pubmed_mcp.server import (
     list_search_fields,
     match_citations,
     mesh_category_stats,
+    read_articles,
     search_pubmed,
     stats_overview,
 )
@@ -324,3 +325,67 @@ def test_mesh_category_stats_major_only(tmp_path: Path, monkeypatch: pytest.Monk
     assert result["success"] is True
     assert result["major_only"] is True
     assert result["stats"]["by_category"] == {"Diseases": 1}
+
+
+def test_read_articles_pages_and_selects(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(tmp_path)
+    articles = [_article(), Article(title="B", pmid="2", abstract="Second abstract")]
+    save_json(articles, tmp_path / "results" / "a.json", metadata={"partial": True})
+
+    first = read_articles("a.json", limit=1)
+    assert first["count"] == 1 and first["total_count"] == 2
+    assert first["metadata"]["partial"]
+    assert "abstract" not in first["articles"][0]
+    second = read_articles("a.json", offset=first["next_offset"], include_abstract=True)
+    assert second["articles"][0]["abstract"] == "Second abstract"
+    assert second["next_offset"] is None
+    assert read_articles("a.json", offset=10)["articles"] == []
+    selected = read_articles("a.json", pmids="2;1,2")
+    assert [a["pmid"] for a in selected["articles"]] == ["2", "1"]
+    for args in ({"offset": -1}, {"limit": 0}, {"limit": 51}, {"pmids": []}):
+        assert read_articles("a.json", **args)["success"] is False
+
+
+def test_selected_export_is_complete_or_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(tmp_path)
+    directory = tmp_path / "results"
+    save_json([_article(), Article(title="B", pmid="2")], directory / "a.json")
+    for pmids in ([], ["1", "3"]):
+        assert export_articles("a.json", "ris", pmids)["success"] is False
+    assert not list(directory.glob("*.ris"))
+
+    for fmt in ("ris", "bibtex", "csv"):
+        result = export_articles("a.json", fmt, ["2", "2"])
+        assert result["article_count"] == 1
+        text = (directory / result["export_file"]).read_text(encoding="utf-8")
+        assert "B" in text and "Nature" not in text
+    assert len(read_articles("a.json")["articles"]) == 2
+
+
+def test_result_file_boundaries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(tmp_path)
+    directory = tmp_path / "results"
+    save_json([_article()], directory / "sample.json")
+    outside = save_json([Article(title="Outside")], tmp_path / "outside.json")
+    (directory / "link.json").symlink_to(outside)
+    (directory / "sub.json").mkdir()
+    assert list_result_files()["files"] == ["sample.json"]
+    for name in ("../outside.json", str(outside), "link.json", "sub.json", r"..\outside.json"):
+        assert read_articles(name)["success"] is False
+        assert export_articles(name, "csv")["success"] is False
+
+    (directory / "sample.csv").symlink_to(outside)
+    exported = export_articles("sample.json", "csv")
+    assert exported["export_file"] != "sample.csv"
+    assert json.loads(outside.read_text())["articles"][0]["title"] == "Outside"
+    with patch("pubmed_mcp.server.PubMedSearcher") as searcher:
+        assert not search_pubmed("example", output_filename="../escape")["success"]
+        searcher.assert_not_called()
+
+
+def test_result_directory_must_not_be_symlink(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(tmp_path)
+    save_json([_article()], tmp_path / "other" / "a.json")
+    (tmp_path / "results").symlink_to(tmp_path / "other", target_is_directory=True)
+    assert not list_result_files()["success"]
+    assert not read_articles("a.json")["success"]

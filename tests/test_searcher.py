@@ -71,6 +71,8 @@ def test_parse_fixture_xml():
     assert first.pmid == "11111111"
     assert first.title == "Immunotherapy for prostate cancer"
     assert first.authors == ["Doe Jane", "Example Consortium"]
+    assert first.citation_authors == ["Doe, Jane", "Example Consortium"]
+    assert first.pages == "1-10"
     assert first.journal == "Example Journal of Medicine"
     assert first.publication_date == "2023 Jan 15"
     assert "BACKGROUND: Background text." in first.abstract

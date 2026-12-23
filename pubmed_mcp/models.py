@@ -58,22 +58,38 @@ class Article:
     mesh_major_topics: list[str] = field(default_factory=list)
     pmid: str = ""
     doi: str = ""
+    volume: str = ""
+    issue: str = ""
+    pages: str = ""
+    citation_authors: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Article:
+        def strings(key: str) -> list[str]:
+            values = data.get(key)
+            if values is None:
+                return []
+            if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+                raise ValueError(f"Article field {key} must be a list of strings")
+            return values.copy()
+
         return cls(
             title=str(data.get("title") or ""),
-            authors=list(data.get("authors") or []),
+            authors=strings("authors"),
             journal=str(data.get("journal") or ""),
             publication_date=str(data.get("publication_date") or ""),
             abstract=str(data.get("abstract") or ""),
-            keywords=list(data.get("keywords") or []),
-            mesh_major_topics=list(data.get("mesh_major_topics") or []),
+            keywords=strings("keywords"),
+            mesh_major_topics=strings("mesh_major_topics"),
             pmid=str(data.get("pmid") or ""),
             doi=str(data.get("doi") or ""),
+            volume=str(data.get("volume") or ""),
+            issue=str(data.get("issue") or ""),
+            pages=str(data.get("pages") or ""),
+            citation_authors=strings("citation_authors"),
         )
 
 

@@ -1,4 +1,4 @@
-"""JSON result files plus write-only TXT / BibTeX / CSV export."""
+"""JSON result files and citation exports."""
 
 from __future__ import annotations
 
@@ -16,15 +16,22 @@ RESULTS_DIR_NAME = "results"
 
 def results_dir(base: str | Path | None = None) -> Path:
     path = Path(base) if base else Path.cwd() / RESULTS_DIR_NAME
+    if path.is_symlink():
+        raise ValueError("The results directory cannot be a symbolic link")
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def _write_new(filepath: Path, content: str) -> Path:
+    filepath.parent.mkdir(parents=True, exist_ok=True)
+    with filepath.open("x", encoding="utf-8", newline="") as handle:
+        handle.write(content)
+    return filepath
 
 
 def save_json(
     articles: list[Article], path: str | Path, *, metadata: dict | None = None
 ) -> Path:
-    filepath = Path(path)
-    filepath.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "metadata": {
             **(metadata or {}),
@@ -33,20 +40,26 @@ def save_json(
         },
         "articles": [article.to_dict() for article in articles],
     }
-    filepath.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    return filepath
+    return _write_new(Path(path), json.dumps(payload, ensure_ascii=False, indent=2))
+
+
+def load_result(path: str | Path) -> tuple[list[Article], dict]:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if isinstance(data, dict):
+        raw_articles = data.get("articles")
+        metadata = data.get("metadata", {})
+    else:
+        raw_articles = data
+        metadata = {}
+    if not isinstance(raw_articles, list) or not isinstance(metadata, dict):
+        raise ValueError("Expected a JSON article list or an object with an articles list")
+    if not all(isinstance(item, dict) for item in raw_articles):
+        raise ValueError("Each article must be a JSON object")
+    return [Article.from_dict(item) for item in raw_articles], metadata
 
 
 def load_json(path: str | Path) -> list[Article]:
-    filepath = Path(path)
-    data = json.loads(filepath.read_text(encoding="utf-8"))
-    if isinstance(data, dict):
-        raw_articles = data.get("articles") or []
-    elif isinstance(data, list):
-        raw_articles = data
-    else:
-        raise ValueError(f"Unrecognized JSON structure in {filepath}")
-    return [Article.from_dict(item) for item in raw_articles]
+    return load_result(path)[0]
 
 
 def export_txt(articles: list[Article], path: str | Path) -> Path:
@@ -87,33 +100,37 @@ def _bibtex_escape(value: str) -> str:
     return value.replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}")
 
 
+def _year(article: Article) -> str:
+    match = re.search(r"\b\d{4}\b", article.publication_date)
+    return match.group(0) if match else ""
+
+
 def export_bibtex(articles: list[Article], path: str | Path) -> Path:
-    filepath = Path(path)
-    filepath.parent.mkdir(parents=True, exist_ok=True)
     entries = []
     for index, article in enumerate(articles, 1):
-        year_match = re.search(r"\b(19|20)\d{2}\b", article.publication_date)
+        authors = article.citation_authors or article.authors
         fields = [
             f"  title = {{{_bibtex_escape(article.title)}}}",
-            f"  author = {{{_bibtex_escape(' and '.join(article.authors))}}}",
+            f"  author = {{{_bibtex_escape(' and '.join(authors))}}}",
             f"  journal = {{{_bibtex_escape(article.journal)}}}",
         ]
-        if year_match:
-            fields.append(f"  year = {{{year_match.group(0)}}}")
-        if article.pmid:
-            fields.append(f"  pmid = {{{article.pmid}}}")
-        if article.doi:
-            fields.append(f"  doi = {{{article.doi}}}")
+        for name, value in [
+            ("year", _year(article)),
+            ("volume", article.volume),
+            ("number", article.issue),
+            ("pages", article.pages),
+            ("pmid", article.pmid),
+            ("doi", article.doi),
+        ]:
+            if value:
+                fields.append(f"  {name} = {{{_bibtex_escape(value)}}}")
         entries.append(
             "@article{" + _bibtex_key(article, index) + ",\n" + ",\n".join(fields) + "\n}\n"
         )
-    filepath.write_text("\n".join(entries), encoding="utf-8")
-    return filepath
+    return _write_new(Path(path), "\n".join(entries))
 
 
 def export_csv(articles: list[Article], path: str | Path) -> Path:
-    filepath = Path(path)
-    filepath.parent.mkdir(parents=True, exist_ok=True)
     buffer = StringIO()
     writer = csv.DictWriter(
         buffer,
@@ -142,12 +159,41 @@ def export_csv(articles: list[Article], path: str | Path) -> Path:
                 "abstract": article.abstract,
             }
         )
-    filepath.write_text(buffer.getvalue(), encoding="utf-8")
-    return filepath
+    return _write_new(Path(path), buffer.getvalue())
+
+
+def export_ris(articles: list[Article], path: str | Path) -> Path:
+    lines = []
+    for article in articles:
+        start, _, end = article.pages.partition("-")
+        fields = [
+            ("TY", "JOUR"),
+            ("TI", article.title),
+            *(("AU", author) for author in article.citation_authors or article.authors),
+            ("JO", article.journal),
+            ("PY", _year(article)),
+            ("VL", article.volume),
+            ("IS", article.issue),
+            ("SP", start),
+            ("EP", end),
+            ("DO", article.doi),
+            ("AN", article.pmid),
+            ("UR", f"https://pubmed.ncbi.nlm.nih.gov/{article.pmid}/" if article.pmid else ""),
+            ("AB", article.abstract),
+            *(("KW", keyword) for keyword in article.keywords),
+        ]
+        for tag, value in fields:
+            if value:
+                lines.append(f"{tag}  - {' '.join(value.splitlines())}")
+        lines.extend(["ER  -", ""])
+    return _write_new(Path(path), "\r\n".join(lines))
 
 
 def list_json_files(directory: str | Path) -> list[str]:
     path = Path(directory)
     if not path.exists():
         return []
-    return sorted(item.name for item in path.iterdir() if item.suffix == ".json")
+    return sorted(
+        item.name for item in path.iterdir()
+        if item.suffix == ".json" and not item.is_symlink() and item.is_file()
+    )

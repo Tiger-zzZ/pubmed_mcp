@@ -83,17 +83,18 @@ def parse_pubmed_record(record: dict) -> Article:
     journal_issue = journal.get("JournalIssue") or {}
 
     authors: list[str] = []
+    citation_authors: list[str] = []
     for author in article.get("AuthorList") or []:
         if not isinstance(author, dict):
             continue
-        if author.get("LastName") and author.get("ForeName"):
-            authors.append(f"{author['LastName']} {author['ForeName']}")
-        elif author.get("LastName") and author.get("Initials"):
-            authors.append(f"{author['LastName']} {author['Initials']}")
-        elif author.get("LastName"):
-            authors.append(str(author["LastName"]))
+        family = _text(author.get("LastName"))
+        given = _text(author.get("ForeName") or author.get("Initials"))
+        if family:
+            authors.append(f"{family} {given}" if given else family)
+            citation_authors.append(f"{family}, {given}" if given else family)
         elif author.get("CollectiveName"):
-            authors.append(str(author["CollectiveName"]))
+            authors.append(_text(author["CollectiveName"]))
+            citation_authors.append(_text(author["CollectiveName"]))
 
     abstract_parts = []
     abstract = article.get("Abstract") or {}
@@ -143,6 +144,10 @@ def parse_pubmed_record(record: dict) -> Article:
         mesh_major_topics=mesh_major_topics,
         pmid=_text(medline.get("PMID")),
         doi=doi,
+        volume=_text(journal_issue.get("Volume")),
+        issue=_text(journal_issue.get("Issue")),
+        pages=_text((article.get("Pagination") or {}).get("MedlinePgn")),
+        citation_authors=citation_authors,
     )
 
 
