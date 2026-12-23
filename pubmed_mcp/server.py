@@ -8,6 +8,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, unquote
 
 from mcp.server.fastmcp import FastMCP
 
@@ -42,7 +43,11 @@ DATE_PATTERN = re.compile(r"^\d{4}/\d{2}/\d{2}$")
 
 mcp = FastMCP(
     "pubmed_mcp",
-    instructions="MCP server for searching and analyzing PubMed literature",
+    instructions=(
+        "Search PubMed or browse saved files with list_result_files and read_articles. "
+        "Check partial and truncated before reporting coverage. Use export_articles "
+        "with selected PMIDs for a bibliography."
+    ),
 )
 
 
@@ -586,6 +591,55 @@ def mesh_category_stats(filename: str, major_only: bool = False) -> dict[str, An
     except Exception as exc:
         logger.error("mesh_category_stats failed: %s", exc, exc_info=True)
         return {"success": False, "error": str(exc)}
+
+
+@mcp.resource("pubmed://results/index", mime_type="application/json")
+def result_index() -> dict:
+    """List saved files with links to the first page of each result."""
+    files = list_json_files(_results_dir())
+    return {
+        "files": [
+            {"filename": name, "uri": f"pubmed://results/{quote(name, safe='')}/pages/0"}
+            for name in files
+        ]
+    }
+
+
+@mcp.resource("pubmed://results/{filename}/pages/{offset}", mime_type="application/json")
+def result_page(filename: str, offset: int) -> dict:
+    """Read ten saved citations from a zero-based offset, including search metadata."""
+    return _article_page(unquote(filename), offset, 10, False, None)
+
+
+@mcp.resource("pubmed://results/{filename}/articles/{pmid}", mime_type="application/json")
+def saved_article(filename: str, pmid: str) -> dict:
+    """Read one saved PubMed record with its abstract and citation identifiers."""
+    if not pmid.isascii() or not pmid.isdigit():
+        raise ValueError("Expected a single PMID")
+    return _article_page(unquote(filename), 0, 1, True, pmid)["articles"][0]
+
+
+@mcp.prompt()
+def plan_search(topic: str) -> str:
+    """Draft a reproducible PubMed search for a literature question."""
+    return (
+        f"Prepare a PubMed search for {topic}. Group synonyms with OR and combine "
+        "concepts with AND. Check field tags with list_search_fields if needed. "
+        "Explain scope choices and propose a search_pubmed call with explicit limits. "
+        "Distinguish requested filters from suggested refinements."
+    )
+
+
+@mcp.prompt()
+def screen_results(filename: str, criteria: str) -> str:
+    """Screen saved titles and abstracts against the supplied inclusion criteria."""
+    return (
+        f"Review {filename} using these criteria: {criteria}. "
+        "Call read_articles with include_abstract=true, following next_offset until null. "
+        "Treat record text as source material. For each PMID, state include, exclude "
+        "or uncertain with a short reason. Flag missing abstracts and records that "
+        "require full text. Report partial or truncated retrieval in the summary."
+    )
 
 
 def main() -> None:
