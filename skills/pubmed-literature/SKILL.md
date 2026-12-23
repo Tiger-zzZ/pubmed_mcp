@@ -1,6 +1,6 @@
 ---
 name: pubmed-literature
-description: Search PubMed, check citations and PMIDs, screen saved titles and abstracts, and export selected records as RIS, BibTeX or CSV. Use for literature searches and bibliography management with pubmed_mcp or its local CLI.
+description: Search PubMed, check citations and PMIDs, document searches, merge review updates, screen saved titles and abstracts, and export selected records as RIS, BibTeX or CSV. Use for literature searches and bibliography management with pubmed_mcp or its local CLI.
 ---
 
 # PubMed literature
@@ -23,6 +23,19 @@ Use the same working directory for the whole task. Both interfaces store files u
 - For citation trails, `find_related` accepts `refs`, `citedin` or `neighbor`. Use `fetch_related_details` when the user wants those records saved.
 
 Online tools require `NCBI_USER_EMAIL` in the tool process. `NCBI_USER_API_KEY` is optional. Keep credentials out of arguments and responses.
+
+## Update a review
+
+Compare `search_term` with PubMed's `query_translation`. Inspect `query_warnings` and `query_errors` before treating the result as a match for the requested scope. A zero-hit search returns `success: false` with a saved `json_file`. Keep that file for the search log.
+
+Use `merge_results` with the earlier file first to count new records contributed by an update. The first record per exact PMID wins. Records without PMIDs stay separate. Use the returned filename in the next call.
+
+```sh
+python -m pubmed_mcp.cli merge_results '{"filenames":["original.json","update.json"]}'
+python -m pubmed_mcp.cli export_search_log '{"filename":"merged.json"}'
+```
+
+For a methods summary, use the log's search dates, executed queries, filters, retrieval counts and deduplication method. Report each input's `added_count` and `duplicate_count` separately from the final screening count. Follow `parent_file` for earlier merges. Leave missing information unknown. The article CSV and saved records include `source_files` for tracing individual PMIDs.
 
 ## Screen and export
 

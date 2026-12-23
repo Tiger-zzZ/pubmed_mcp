@@ -143,6 +143,7 @@ def export_csv(articles: list[Article], path: str | Path) -> Path:
             "doi",
             "keywords",
             "abstract",
+            "source_files",
         ],
     )
     writer.writeheader()
@@ -157,9 +158,49 @@ def export_csv(articles: list[Article], path: str | Path) -> Path:
                 "doi": article.doi,
                 "keywords": "; ".join(article.keywords),
                 "abstract": article.abstract,
+                "source_files": "; ".join(article.source_files),
             }
         )
     return _write_new(Path(path), buffer.getvalue())
+
+
+def export_search_log(filename: str, metadata: dict, path: Path) -> Path:
+    """Write a run and its input files as rows, without article text."""
+    fields = [
+        "filename", "parent_file", "operation", "database", "platform", "searched_at",
+        "query", "search_term", "query_translation", "query_errors", "query_warnings",
+        "start_date", "end_date", "publication_type", "free_fulltext_only", "max_results",
+        "source_pmids", "link_type", "max_related", "total_count", "requested_count",
+        "fetched_count", "truncated", "partial", "failed_batches", "missing_pmids",
+        "input_count", "deduplication", "removed", "article_count", "added_count",
+        "duplicate_count", "export_time",
+    ]
+    buffer = StringIO()
+    writer = csv.DictWriter(buffer, fieldnames=fields)
+    writer.writeheader()
+
+    def write_run(name: str, details: dict, parent: str = "") -> None:
+        row = {"filename": name, "parent_file": parent}
+        for field in fields[2:]:
+            value = details.get(field)
+            if isinstance(value, (dict, list)):
+                value = json.dumps(value, ensure_ascii=False)
+            row[field] = value
+        writer.writerow(row)
+        sources = details.get("sources", [])
+        if not isinstance(sources, list):
+            raise ValueError("Expected a list of source files")
+        for source in sources:
+            if (
+                not isinstance(source, dict)
+                or not isinstance(source.get("filename"), str)
+                or not isinstance(source.get("metadata"), dict)
+            ):
+                raise ValueError("Invalid source metadata in saved result")
+            write_run(source["filename"], {**source["metadata"], **source}, name)
+
+    write_run(filename, metadata)
+    return _write_new(path, buffer.getvalue())
 
 
 def export_ris(articles: list[Article], path: str | Path) -> Path:

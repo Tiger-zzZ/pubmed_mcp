@@ -37,6 +37,22 @@ python -m pubmed_mcp.cli export_articles '{"filename":"set.json","format":"bibte
 
 Run `python -m pubmed_mcp.cli schema TOOL` for a tool's inputs. Use `-` in place of the JSON argument to read from stdin. The CLI writes JSON to stdout and exits with a nonzero status on failure.
 
+## Update a literature review
+
+After running a search, compare the submitted `search_term` with PubMed's `query_translation`. Check `query_errors` and `query_warnings` for ignored terms or invalid fields. The saved run also records the original query, filters and UTC search time. A zero-hit search still returns a `json_file` for reporting, along with `success: false` and a nonzero CLI status.
+
+To combine an earlier search and an update, put the earlier file first. Replace the example names with your own and use the returned `json_file` for the next two calls.
+
+```sh
+python -m pubmed_mcp.cli merge_results '{"filenames":["original.json","update.json"]}'
+python -m pubmed_mcp.cli export_search_log '{"filename":"merged.json"}'
+python -m pubmed_mcp.cli export_articles '{"filename":"merged.json","format":"csv"}'
+```
+
+The merge keeps the first record per exact PMID and retains every record without a PMID. Each input reports how many records it added and how many overlapped. If the original has 40 records and an update contributes 12 with 3 overlapping PMIDs, the merged set contains 49. The article CSV and `read_articles` show each record's `source_files`.
+
+The search log CSV contains one row for the output and one for each input, linked by `parent_file`. It preserves earlier runs across successive merges. Use the per-search counts for retrieval and the final output count for screening. Unavailable details stay blank. The log covers search strategies, dates, limits, counts and deduplication from [PRISMA-S](https://pmc.ncbi.nlm.nih.gov/articles/PMC7839230/) and omits abstracts. See [PubMed Search Details](https://pubmed.ncbi.nlm.nih.gov/help/) for how PubMed translates queries.
+
 ## MCP client
 
 Start the stdio server with `pubmed_mcp` or `python -m pubmed_mcp.server`. A client that uses `mcpServers` can launch it with the following configuration. Replace the executable path and example address. Set the client's working directory to the folder where you want to keep `results/`.
@@ -75,6 +91,7 @@ Use the `plan_search(topic)` prompt to draft a query and `screen_results(filenam
 | Match references | `match_citations` accepts `journal\|year\|volume\|first_page\|author\|unique_key\|` strings and maps each key to a PMID or null |
 | Follow citation links | `find_related` returns IDs and `fetch_related_details` saves records. Use `neighbor`, `refs` or `citedin` for `link_type` |
 | Manage saved sets | `list_result_files`, `read_articles`, `deduplicate_articles`, `export_articles` |
+| Update a review | `merge_results`, `export_search_log` |
 | Analyze a set | `stats_overview`, `analyze_research_keywords`, `analyze_publication_count`, `generate_comprehensive_analysis` |
 | Group keywords | `mesh_category_stats` uses coarse prefix categories. Set `major_only` to count only major MeSH topics |
 

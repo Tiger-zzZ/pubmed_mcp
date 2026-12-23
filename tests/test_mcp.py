@@ -58,8 +58,16 @@ def test_pubmed_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             assert filename in prompt.messages[0].content.text
             assert "journal articles" in prompt.messages[0].content.text
 
+            (tmp_path / "results" / "update.json").write_text('[{"pmid":"22222222"}]')
+            merged = await client.call_tool("merge_results", {
+                "filenames": [filename, "update.json"],
+            })
+            assert merged.structuredContent["removed"] == 1
+            merged_name = merged.structuredContent["json_file"]
+            log = await client.call_tool("export_search_log", {"filename": merged_name})
+            assert (tmp_path / "results" / log.structuredContent["export_file"]).is_file()
             output = await client.call_tool("export_articles", {
-                "filename": filename, "format": "ris", "pmids": ["22222222"],
+                "filename": merged_name, "format": "ris", "pmids": ["22222222"],
             })
             path = tmp_path / "results" / output.structuredContent["export_file"]
             text = path.read_text(encoding="utf-8")

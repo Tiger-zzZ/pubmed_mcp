@@ -1,3 +1,4 @@
+import csv
 import json
 from pathlib import Path
 from unittest.mock import patch
@@ -10,7 +11,9 @@ from pubmed_mcp.server import (
     analyze_publication_count,
     analyze_research_keywords,
     check_spelling,
+    deduplicate_articles,
     export_articles,
+    export_search_log,
     fetch_by_pmid,
     fetch_related_details,
     generate_comprehensive_analysis,
@@ -18,6 +21,7 @@ from pubmed_mcp.server import (
     list_result_files,
     list_search_fields,
     match_citations,
+    merge_results,
     mesh_category_stats,
     read_articles,
     search_pubmed,
@@ -421,3 +425,82 @@ def test_zero_hit_search_keeps_actual_search_details(tmp_path, monkeypatch):
     assert metadata["start_date"] == "2024/01/01" and metadata["end_date"] is None
     assert metadata["total_count"] == 0
     assert "temporary-session" not in json.dumps(metadata)
+
+    log = export_search_log(result["json_file"])
+    with (tmp_path / "results" / log["export_file"]).open() as handle:
+        row, = csv.DictReader(handle)
+    assert row["total_count"] == "0" and row["query_translation"] == metadata["query_translation"]
+    assert json.loads(row["query_errors"]) == metadata["query_errors"]
+
+
+def test_merge_tracks_overlap_and_updates(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    directory = tmp_path / "results"
+    save_json(
+        [_article(), Article(title="No PMID", doi="10.1/other")],
+        directory / "base.json",
+        metadata={
+            "query": "bibliometrics", "query_translation": '"bibliometrics"[MeSH Terms]',
+            "total_count": 10, "partial": False, "truncated": True,
+        },
+    )
+    save_json(
+        [
+            Article(pmid="1", title="Duplicate"),
+            Article(pmid="2", title="A", doi="10.1/x"),
+            Article(pmid="2", title="Repeated in this file"),
+            Article(title="No PMID", doi="10.1/other"),
+        ],
+        directory / "second.json",
+        metadata={"partial": True, "truncated": False},
+    )
+    merged = merge_results(["base.json", "second.json"])
+    assert merged["input_count"] == 6 and merged["removed"] == 2
+    assert merged["article_count"] == 4 and merged["partial"] and merged["truncated"]
+    assert merged["sources"][1] == {
+        "filename": "second.json", "article_count": 4, "added_count": 2, "duplicate_count": 2,
+    }
+    records = read_articles(merged["json_file"])["articles"]
+    assert [a["pmid"] for a in records] == ["1", "", "2", ""]
+    assert records[0]["title"] == "A"
+    assert records[0]["source_files"] == ["base.json", "second.json"]
+    assert records[2]["source_files"] == ["second.json"]
+    assert read_articles("base.json")["articles"][0]["source_files"] == []
+
+    (directory / "update.json").write_text('[{"pmid":"2"},{"pmid":"3"}]')
+    update = merge_results([merged["json_file"], "update.json"])
+    assert update["removed"] == 1 and update["article_count"] == 5
+    selected = export_articles(update["json_file"], "csv", pmids=["2"])
+    with (directory / selected["export_file"]).open() as handle:
+        row, = csv.DictReader(handle)
+    assert row["source_files"] == "second.json; update.json"
+
+    log = export_search_log(update["json_file"])
+    with (directory / log["export_file"]).open() as handle:
+        rows = list(csv.DictReader(handle))
+    assert len(rows) == 5 and "abstract" not in rows[0]
+    assert rows[0]["operation"] == "merge_results"
+    assert rows[1]["filename"] == merged["json_file"] and rows[1]["removed"] == "2"
+    assert rows[2]["parent_file"] == merged["json_file"]
+    assert rows[2]["query"] == "bibliometrics" and rows[2]["total_count"] == "10"
+    assert rows[3]["added_count"] == "2" and rows[3]["duplicate_count"] == "2"
+    assert rows[4]["searched_at"] == ""
+
+    deduped = deduplicate_articles(merged["json_file"])
+    saved = read_articles(deduped["json_file"])["metadata"]
+    assert saved["operation"] == "deduplicate_articles" and saved["removed"] == 1
+    assert saved["sources"][0]["metadata"]["removed"] == 2
+
+
+def test_merge_requires_distinct_valid_files(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    directory = tmp_path / "results"
+    save_json([_article()], directory / "one.json")
+    save_json([], directory / "empty.json")
+    for filenames in ([], ["one.json"], ["one.json", "one.json"], ["one.json", "../outside.json"]):
+        assert not merge_results(filenames)["success"]
+    assert not export_search_log("../outside.json")["success"]
+    assert list_result_files()["files"] == ["empty.json", "one.json"]
+    merged = merge_results(["one.json", "empty.json"])
+    assert merged["article_count"] == 1 and merged["partial"] is None
+    assert merged["truncated"] is None and merged["sources"][1]["article_count"] == 0

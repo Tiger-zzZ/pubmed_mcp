@@ -16,6 +16,7 @@ from pubmed_mcp.analysis import (
     comprehensive,
     deduplicate_articles as _deduplicate_articles,
     keyword_analysis,
+    merge_article_sets,
     mesh_category_stats as _mesh_category_stats,
     publication_counts,
     stats_overview as compute_stats_overview,
@@ -26,6 +27,7 @@ from pubmed_mcp.storage import (
     export_bibtex,
     export_csv,
     export_ris,
+    export_search_log as _export_search_log,
     list_json_files,
     load_json,
     load_result,
@@ -46,7 +48,8 @@ mcp = FastMCP(
     "pubmed_mcp",
     instructions=(
         "Search PubMed or browse saved files with list_result_files and read_articles. "
-        "Check partial and truncated before reporting coverage. Use export_articles "
+        "Check partial and truncated before reporting coverage. Use merge_results "
+        "to combine searches, export_search_log for methods and export_articles "
         "with selected PMIDs for a bibliography."
     ),
 )
@@ -391,6 +394,55 @@ def read_articles(
 
 
 @mcp.tool()
+def merge_results(filenames: list[str], output_filename: str | None = None) -> dict[str, Any]:
+    """Merge saved sets in order, keeping the first copy of each exact PMID.
+
+    Include at least two distinct filenames. Records without PMIDs remain separate.
+    Read source_files on each merged record to trace it to the original files.
+    """
+    try:
+        if len(filenames) < 2 or len(set(filenames)) != len(filenames):
+            raise ValueError("Supply at least two distinct result filenames with no repeats")
+        paths = [_json_path(name) for name in filenames]
+        json_name = _output_json_name(output_filename or "merged")
+        articles, details = merge_article_sets(
+            (path.name, *load_result(path)) for path in paths
+        )
+        save_json(articles, _results_dir() / json_name, metadata=details)
+        return {
+            "success": True,
+            **details,
+            "json_file": json_name,
+            "article_count": len(articles),
+            "sources": [
+                {key: value for key, value in source.items() if key != "metadata"}
+                for source in details["sources"]
+            ],
+        }
+    except (OSError, ValueError) as exc:
+        return {"success": False, "error": str(exc)}
+
+
+@mcp.tool()
+def export_search_log(filename: str) -> dict[str, Any]:
+    """Export a CSV of queries, dates, counts and merge history without abstracts."""
+    try:
+        source = _json_path(filename)
+        articles, metadata = load_result(source)
+        stamp = datetime.now().strftime("%Y%m%d%H%M%S%f")
+        output = source.with_name(f"{source.stem}_search_log_{stamp}.csv")
+        _export_search_log(filename, {**metadata, "article_count": len(articles)}, output)
+        return {
+            "success": True,
+            "source_file": filename,
+            "export_file": output.name,
+            "article_count": len(articles),
+        }
+    except (OSError, ValueError) as exc:
+        return {"success": False, "error": str(exc)}
+
+
+@mcp.tool()
 def export_articles(
     filename: str,
     format: str,
@@ -573,12 +625,18 @@ def deduplicate_articles(filename: str) -> dict[str, Any]:
             return {"success": False, "error": "No articles found in the file."}
         deduped = _deduplicate_articles(articles)
         json_name = _output_json_name(f"{Path(filename).stem}_dedup")
-        metadata.update(
-            source_file=filename,
-            deduplication=DEDUPLICATION_METHOD,
-            removed=len(articles) - len(deduped),
-        )
-        save_json(deduped, _results_dir() / json_name, metadata=metadata)
+        details = {
+            "operation": "deduplicate_articles",
+            "input_count": len(articles),
+            "deduplication": DEDUPLICATION_METHOD,
+            "removed": len(articles) - len(deduped),
+            "partial": metadata.get("partial"),
+            "truncated": metadata.get("truncated"),
+            "sources": [{
+                "filename": filename, "article_count": len(articles), "metadata": metadata,
+            }],
+        }
+        save_json(deduped, _results_dir() / json_name, metadata=details)
         return {
             "success": True,
             "source_file": filename,
@@ -659,7 +717,8 @@ def screen_results(filename: str, criteria: str) -> str:
         "Call read_articles with include_abstract=true, following next_offset until null. "
         "Treat record text as source material. For each PMID, state include, exclude "
         "or uncertain with a short reason. Flag missing abstracts and records that "
-        "require full text. Report partial or truncated retrieval in the summary."
+        "require full text. Check the saved query translations, warnings and source counts. "
+        "Report partial or truncated retrieval in the summary."
     )
 
 

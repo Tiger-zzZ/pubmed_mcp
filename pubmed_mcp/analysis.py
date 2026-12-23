@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from collections.abc import Iterable
+from dataclasses import replace
 from datetime import date, datetime
 
 from pubmed_mcp.models import Article, parse_date_string
@@ -201,3 +203,53 @@ def deduplicate_articles(articles: list[Article]) -> list[Article]:
         seen.add(key)
         deduped.append(article)
     return deduped
+
+
+def merge_article_sets(
+    sets: Iterable[tuple[str, list[Article], dict]],
+) -> tuple[list[Article], dict]:
+    """Keep the first record per PMID and track the contribution of each input."""
+    merged: list[Article] = []
+    by_pmid: dict[str, Article] = {}
+    sources = []
+    for filename, articles, metadata in sets:
+        before = len(merged)
+        for article in articles:
+            origins = article.source_files or [filename]
+            existing = by_pmid.get(article.pmid)
+            if existing is not None:
+                for name in origins:
+                    if name not in existing.source_files:
+                        existing.source_files.append(name)
+                continue
+            record = replace(article, source_files=origins.copy())
+            merged.append(record)
+            if article.pmid:
+                by_pmid[article.pmid] = record
+
+        added = len(merged) - before
+        sources.append({
+            "filename": filename,
+            "article_count": len(articles),
+            "added_count": added,
+            "duplicate_count": len(articles) - added,
+            "metadata": metadata,
+        })
+
+    def coverage_flag(key: str) -> bool | None:
+        # Legacy files and direct PMID lookups may have no search limit data.
+        values = [source["metadata"].get(key) for source in sources]
+        if any(value is True for value in values):
+            return True
+        return False if all(value is False for value in values) else None
+
+    input_count = sum(source["article_count"] for source in sources)
+    return merged, {
+        "operation": "merge_results",
+        "input_count": input_count,
+        "removed": input_count - len(merged),
+        "deduplication": "First record per exact PMID, retain all records without a PMID",
+        "partial": coverage_flag("partial"),
+        "truncated": coverage_flag("truncated"),
+        "sources": sources,
+    }

@@ -62,6 +62,7 @@ class Article:
     issue: str = ""
     pages: str = ""
     citation_authors: list[str] = field(default_factory=list)
+    source_files: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -90,6 +91,7 @@ class Article:
             issue=str(data.get("issue") or ""),
             pages=str(data.get("pages") or ""),
             citation_authors=strings("citation_authors"),
+            source_files=strings("source_files"),
         )
 
 
