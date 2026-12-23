@@ -1,0 +1,6 @@
+pmid,title,authors,journal,publication_date,doi,keywords,abstract,source_files
+19622511,Preferred reporting items for systematic reviews and meta-analyses: the PRISMA statement.,,Ann Intern Med,2009 Aug 18,10.7326/0003-4819-151-4-200908180-00135,,,original.json
+25554246,Preferred reporting items for systematic review and meta-analysis protocols (PRISMA-P) 2015 statement.,,Syst Rev,2015 Jan 1,10.1186/2046-4053-4-1,,,original.json
+33782057,The PRISMA 2020 statement: an updated guideline for reporting systematic reviews.,,BMJ,2021 Mar 29,10.1136/bmj.n71,,,original.json; update.json
+33499930,PRISMA-S: an extension to the PRISMA Statement for Reporting Literature Searches in Systematic Reviews.,,Syst Rev,2021 Jan 26,10.1186/s13643-020-01542-z,,,update.json
+35440907,PRISMA 2020 and PRISMA-S: common questions on tracking records and the flow diagram.,,J Med Libr Assoc,2022 Apr 1,10.5195/jmla.2022.1449,,,update.json

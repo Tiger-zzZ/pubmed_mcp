@@ -1,0 +1,4 @@
+filename,parent_file,operation,database,platform,searched_at,query,search_term,query_translation,query_errors,query_warnings,start_date,end_date,publication_type,free_fulltext_only,max_results,source_pmids,link_type,max_related,total_count,requested_count,fetched_count,truncated,partial,failed_batches,missing_pmids,input_count,deduplication,removed,article_count,added_count,duplicate_count,export_time
+merged.json,,merge_results,,,,,,,,,,,,,,,,,,,,,,,,6,"First record per exact PMID, retain all records without a PMID",1,5,,,
+original.json,merged.json,curated_example,PubMed,,,,,,,,,,,,,"[""19622511"", ""25554246"", ""33782057""]",,,,,,,,,,,,,3,3,0,
+update.json,merged.json,curated_example,PubMed,,,,,,,,,,,,,"[""33782057"", ""33499930"", ""35440907""]",,,,,,,,,,,,,3,2,1,

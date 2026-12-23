@@ -2,6 +2,10 @@
 
 Search PubMed, screen titles and abstracts, and export a bibliography from an MCP client or the command line. Both interfaces use the same tools and save records as JSON in `results/` under the process's working directory.
 
+**[Try a review update offline](examples/review-update/)** · [Article CSV](examples/review-update/articles.csv) · [Search log](examples/review-update/search-log.csv) · [Agent skill](skills/pubmed-literature/SKILL.md)
+
+Two sets of three PRISMA citations share one PMID. The example keeps five records for screening and shows which two came only from the update.
+
 ## Setup
 
 Use Python 3.10 or later. From the repository root, create a virtual environment and install the package.
@@ -11,6 +15,12 @@ python -m venv .venv
 . .venv/bin/activate
 python -m pip install -e .
 python -m pubmed_mcp.cli list
+```
+
+Run the example without an NCBI account or an MCP host. The command prints the paths to both CSV files in a fresh temporary directory.
+
+```sh
+python examples/review-update/run.py
 ```
 
 For online searches, set `NCBI_USER_EMAIL` to your contact address in the environment that runs the tool. You can also set `NCBI_USER_API_KEY` for a higher request rate. See the [NCBI usage guidelines](https://www.ncbi.nlm.nih.gov/books/NBK25497/). Reading, analyzing and exporting saved files work offline.
@@ -49,7 +59,7 @@ python -m pubmed_mcp.cli export_search_log '{"filename":"merged.json"}'
 python -m pubmed_mcp.cli export_articles '{"filename":"merged.json","format":"csv"}'
 ```
 
-The merge keeps the first record per exact PMID and retains every record without a PMID. Each input reports how many records it added and how many overlapped. If the original has 40 records and an update contributes 12 with 3 overlapping PMIDs, the merged set contains 49. The article CSV and `read_articles` show each record's `source_files`.
+The merge keeps the first record per exact PMID and retains every record without a PMID. Each input reports how many records it added and how many overlapped. The article CSV and `read_articles` show each record's `source_files`.
 
 The search log CSV contains one row for the output and one for each input, linked by `parent_file`. It preserves earlier runs across successive merges. Use the per-search counts for retrieval and the final output count for screening. Unavailable details stay blank. The log covers search strategies, dates, limits, counts and deduplication from [PRISMA-S](https://pmc.ncbi.nlm.nih.gov/articles/PMC7839230/) and omits abstracts. See [PubMed Search Details](https://pubmed.ncbi.nlm.nih.gov/help/) for how PubMed translates queries.
 

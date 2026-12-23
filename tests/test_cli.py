@@ -1,11 +1,31 @@
+import csv
 import json
+import runpy
+import tempfile
 from io import StringIO
+from pathlib import Path
 
 import pytest
 
 from pubmed_mcp.cli import main
 from pubmed_mcp.models import Article
 from pubmed_mcp.storage import save_json
+
+
+def test_offline_review_example_matches_published_exports(tmp_path, monkeypatch, capsys):
+    example = Path(__file__).resolve().parents[1] / "examples" / "review-update"
+    monkeypatch.delenv("NCBI_USER_EMAIL", raising=False)
+    monkeypatch.delenv("NCBI_USER_API_KEY", raising=False)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    runpy.run_path(str(example / "run.py"), run_name="__main__")
+
+    _, articles, log = capsys.readouterr().out.splitlines()
+    assert Path(articles).read_text(encoding="utf-8") == (example / "articles.csv").read_text(encoding="utf-8")
+    rows = Path(log).read_text(encoding="utf-8")
+    merge = next(csv.DictReader(StringIO(rows)))
+    normalized = rows.replace(merge["filename"], "merged.json").replace(merge["export_time"], "")
+    assert normalized == (example / "search-log.csv").read_text(encoding="utf-8")
 
 
 def test_cli_discovery_and_local_workflow(tmp_path, monkeypatch, capsys):

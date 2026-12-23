@@ -1,0 +1,31 @@
+{
+  "metadata": {
+    "operation": "curated_example",
+    "database": "PubMed",
+    "source_pmids": ["33782057", "33499930", "35440907"],
+    "article_count": 3
+  },
+  "articles": [
+    {
+      "pmid": "33782057",
+      "title": "The PRISMA 2020 statement: an updated guideline for reporting systematic reviews.",
+      "journal": "BMJ",
+      "publication_date": "2021 Mar 29",
+      "doi": "10.1136/bmj.n71"
+    },
+    {
+      "pmid": "33499930",
+      "title": "PRISMA-S: an extension to the PRISMA Statement for Reporting Literature Searches in Systematic Reviews.",
+      "journal": "Syst Rev",
+      "publication_date": "2021 Jan 26",
+      "doi": "10.1186/s13643-020-01542-z"
+    },
+    {
+      "pmid": "35440907",
+      "title": "PRISMA 2020 and PRISMA-S: common questions on tracking records and the flow diagram.",
+      "journal": "J Med Libr Assoc",
+      "publication_date": "2022 Apr 1",
+      "doi": "10.5195/jmla.2022.1449"
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "metadata": {
+    "operation": "curated_example",
+    "database": "PubMed",
+    "source_pmids": ["19622511", "25554246", "33782057"],
+    "article_count": 3
+  },
+  "articles": [
+    {
+      "pmid": "19622511",
+      "title": "Preferred reporting items for systematic reviews and meta-analyses: the PRISMA statement.",
+      "journal": "Ann Intern Med",
+      "publication_date": "2009 Aug 18",
+      "doi": "10.7326/0003-4819-151-4-200908180-00135"
+    },
+    {
+      "pmid": "25554246",
+      "title": "Preferred reporting items for systematic review and meta-analysis protocols (PRISMA-P) 2015 statement.",
+      "journal": "Syst Rev",
+      "publication_date": "2015 Jan 1",
+      "doi": "10.1186/2046-4053-4-1"
+    },
+    {
+      "pmid": "33782057",
+      "title": "The PRISMA 2020 statement: an updated guideline for reporting systematic reviews.",
+      "journal": "BMJ",
+      "publication_date": "2021 Mar 29",
+      "doi": "10.1136/bmj.n71"
+    }
+  ]
+}
