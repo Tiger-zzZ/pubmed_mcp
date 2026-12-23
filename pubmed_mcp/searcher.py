@@ -6,6 +6,7 @@ import logging
 import time
 from contextlib import closing
 from typing import Any
+from urllib.error import HTTPError
 
 from Bio import Entrez
 
@@ -25,6 +26,13 @@ _ELINK_NAMES = {
 
 class PubMedSearchError(Exception):
     """Raised when an Entrez search or fetch fails."""
+
+
+def _failure_kind(error: Exception) -> str:
+    # Entrez request URLs can contain the user's email, API key and search terms.
+    if isinstance(error, HTTPError):
+        return f"HTTP {error.code}"
+    return type(error).__name__
 
 
 def _read_xml(handle: Any) -> Any:
@@ -217,7 +225,7 @@ class PubMedSearcher:
                 webenv = results["WebEnv"]
                 query_key = results["QueryKey"]
         except Exception as exc:
-            raise PubMedSearchError(f"esearch failed: {exc}") from exc
+            raise PubMedSearchError(f"esearch failed: {_failure_kind(exc)}") from None
 
         articles: list[Article] = []
         failed_batches: list[dict[str, int]] = []
@@ -230,7 +238,7 @@ class PubMedSearcher:
                 )
             except Exception as exc:
                 failed_batches.append({"offset": start, "size": end - start})
-                logger.error("Error fetching batch %s to %s: %s", start + 1, end, exc)
+                logger.error("Error fetching batch %s to %s: %s", start + 1, end, _failure_kind(exc))
             if end < limit:
                 time.sleep(BATCH_SLEEP_SECONDS)
 
@@ -276,7 +284,7 @@ class PubMedSearcher:
                 Entrez.efetch(db="pubmed", id=",".join(ids), retmode="xml")
             )
         except Exception as exc:
-            raise PubMedSearchError(f"efetch failed: {exc}") from exc
+            raise PubMedSearchError(f"efetch failed: {_failure_kind(exc)}") from None
         return [parse_pubmed_record(record) for record in records.get("PubmedArticle") or []]
 
     def summarize(self, pmids: list[str]) -> list[dict]:
@@ -289,7 +297,7 @@ class PubMedSearcher:
                 Entrez.esummary(db="pubmed", id=",".join(ids), retmode="xml")
             )
         except Exception as exc:
-            raise PubMedSearchError(f"esummary failed: {exc}") from exc
+            raise PubMedSearchError(f"esummary failed: {_failure_kind(exc)}") from None
         return [parse_summary_doc(doc) for doc in docs]
 
     def check_spelling(self, term: str) -> dict:
@@ -297,7 +305,7 @@ class PubMedSearcher:
         try:
             result = _read_xml(Entrez.espell(db="pubmed", term=term))
         except Exception as exc:
-            raise PubMedSearchError(f"espell failed: {exc}") from exc
+            raise PubMedSearchError(f"espell failed: {_failure_kind(exc)}") from None
         corrected = _text(result.get("CorrectedQuery"))
         return {
             "query": _text(result.get("Query")) or term,
@@ -310,7 +318,7 @@ class PubMedSearcher:
         try:
             result = _read_xml(Entrez.einfo(db="pubmed"))
         except Exception as exc:
-            raise PubMedSearchError(f"einfo failed: {exc}") from exc
+            raise PubMedSearchError(f"einfo failed: {_failure_kind(exc)}") from None
         field_list = (result.get("DbInfo") or {}).get("FieldList") or []
         return [
             {
@@ -345,7 +353,7 @@ class PubMedSearcher:
             with closing(Entrez.ecitmatch(db="pubmed", bdata="\r".join(rows))) as handle:
                 raw = handle.read()
         except Exception as exc:
-            raise PubMedSearchError(f"ecitmatch failed: {exc}") from exc
+            raise PubMedSearchError(f"ecitmatch failed: {_failure_kind(exc)}") from None
         if isinstance(raw, bytes):
             raw = raw.decode("utf-8", errors="replace")
 
@@ -390,7 +398,7 @@ class PubMedSearcher:
                 )
             )
         except Exception as exc:
-            raise PubMedSearchError(f"elink failed: {exc}") from exc
+            raise PubMedSearchError(f"elink failed: {_failure_kind(exc)}") from None
 
         related: list[str] = []
         seen = set(ids)

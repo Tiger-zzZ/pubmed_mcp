@@ -170,8 +170,8 @@ def test_search_zero_results():
 def test_search_esearch_error_is_not_empty_list():
     searcher = PubMedSearcher(email="tester@example.com")
     with (
-        patch("pubmed_mcp.searcher.Entrez.esearch", side_effect=OSError("NCBI down")),
-        pytest.raises(PubMedSearchError, match="NCBI down"),
+        patch("pubmed_mcp.searcher.Entrez.esearch", side_effect=OSError("URL with private query")),
+        pytest.raises(PubMedSearchError, match="^esearch failed: OSError$"),
     ):
         searcher.search("cancer")
 
@@ -384,19 +384,20 @@ def test_find_related_empty_and_unknown_link_type():
         searcher.find_related(["11111111"], link_type="not-a-link")
 
 
-def test_partial_search_distinguishes_limit_from_fetch_failure():
+def test_partial_search_distinguishes_limit_from_fetch_failure(caplog):
     searcher = PubMedSearcher(email="tester@example.com")
     with (
         patch.object(Entrez, "esearch", return_value=MagicMock()),
         patch.object(Entrez, "read", return_value={"Count": "222", "WebEnv": "e", "QueryKey": "1"}),
         patch.object(
             searcher, "_fetch_history_batch",
-            side_effect=[OSError("timeout"), [parse_pubmed_record({})]],
+            side_effect=[OSError("URL with private query"), [parse_pubmed_record({})]],
         ),
         patch("pubmed_mcp.searcher.time.sleep"),
     ):
         articles, details = searcher.search_with_details("example", max_results=101)
 
+    assert "private query" not in caplog.text
     assert len(articles) == 1
     assert details == {
         "search_term": "example",
